@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach } from "node:test";
+import { ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { normalizeToolDisplayConfig } from "../src/config-store.ts";
+import { disposeAll, resetDisposed } from "../src/disposable.ts";
 import { registerToolDisplayOverrides } from "../src/tool-overrides.ts";
 import { DEFAULT_TOOL_DISPLAY_CONFIG, type ToolDisplayConfig } from "../src/types.ts";
 
@@ -37,6 +39,11 @@ interface ToolEventHandlers {
 	session_start?: () => Promise<void> | void;
 	before_agent_start?: () => Promise<void> | void;
 }
+
+afterEach(() => {
+	disposeAll();
+	resetDisposed();
+});
 
 function buildConfigWithCustomOverrides(
 	customToolOverrides: Record<string, unknown>,
@@ -82,6 +89,36 @@ function createExtensionApiStub(allTools: RuntimeTool[] = []): {
 	} as unknown as ExtensionAPI;
 
 	return { api, registeredTools, runtimeTools: allTools, eventHandlers };
+}
+
+function createExtensionRunnerWithTools(tools: RuntimeTool[]): ExtensionRunner {
+	const extension = {
+		path: "<test-extension>",
+		resolvedPath: "<test-extension>",
+		sourceInfo: { source: "local", path: "<test-extension>" },
+		handlers: new Map(),
+		tools: new Map(
+			tools.map((tool) => [
+				tool.name,
+				{
+					definition: tool,
+					sourceInfo: { source: "local", path: `<test:${tool.name}>` },
+				},
+			]),
+		),
+		messageRenderers: new Map(),
+		commands: new Map(),
+		flags: new Map(),
+		shortcuts: new Map(),
+	};
+
+	return new ExtensionRunner(
+		[extension] as unknown as ConstructorParameters<typeof ExtensionRunner>[0],
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[1],
+		process.cwd(),
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[3],
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[4],
+	);
 }
 
 async function runLifecycle(eventHandlers: ToolEventHandlers): Promise<void> {
@@ -200,6 +237,28 @@ test("enabled generic custom tool override replaces existing extension renderers
 	assert.equal(renderToolResult(disabledTool, "ignored"), "RAW DISABLED RESULT");
 	assert.equal(renderToText(unlistedTool.renderCall?.({}, createTheme())), "RAW UNLISTED CALL");
 	assert.equal(renderToolResult(unlistedTool, "ignored"), "RAW UNLISTED RESULT");
+});
+
+test("custom tool override decorates cross-extension registered definitions before Pi wraps tools", () => {
+	const externalTool: RuntimeTool = {
+		name: "external_registered_search_tool",
+		description: "Search tool registered by another extension.",
+		parameters: {},
+		execute: () => {},
+		renderCall: () => ({ render: () => ["RAW EXTERNAL CALL"] }),
+		renderResult: () => ({ render: () => ["RAW EXTERNAL RESULT"] }),
+	};
+	const config = buildConfigWithCustomOverrides({
+		external_registered_search_tool: { enabled: true, outputMode: "summary" },
+	});
+	const { api } = createExtensionApiStub([]);
+
+	registerToolDisplayOverrides(api, () => config);
+	const registeredTools = createExtensionRunnerWithTools([externalTool]).getAllRegisteredTools();
+
+	assert.equal(registeredTools[0]?.definition, externalTool);
+	assert.equal(renderToText(externalTool.renderCall?.({ pattern: "Widget" }, createTheme())), "external_registered_search_tool (1 arg)");
+	assert.equal(renderToolResult(externalTool, "alpha\nbeta\ngamma\n"), "↳ 3 lines returned • Ctrl+O to expand");
 });
 
 test("custom tool override defaults kind to generic unless the user chooses mcp", async () => {

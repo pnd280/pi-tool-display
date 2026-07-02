@@ -19,6 +19,7 @@ import {
   createLsTool,
   createReadTool,
   createWriteTool,
+  ExtensionRunner,
   formatSize,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
@@ -140,6 +141,7 @@ const WRITE_PENDING_PREVIEW_STATE_KEY = "__piToolDisplayWritePendingPreview";
 const TOOL_DISPLAY_API_KEY = Symbol.for("pi-tool-display.api.v1");
 const TOOL_DISPLAY_PENDING_DECORATIONS_KEY = Symbol.for("pi-tool-display.pendingDecorations.v1");
 const TOOL_DISPLAY_REGISTER_TOOL_INTERCEPTOR_KEY = Symbol.for("pi-tool-display.registerToolInterceptor.v1");
+const TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY = Symbol.for("pi-tool-display.extensionRunnerInterceptor.v1");
 const TOOL_DISPLAY_DECORATED_PROPERTIES = [
   "renderCall",
   "renderResult",
@@ -191,6 +193,24 @@ type PiWithRegisterToolInterception = ExtensionAPI & {
     original: ExtensionAPI["registerTool"];
     wrapped: ExtensionAPI["registerTool"];
   };
+};
+
+type RuntimeRegisteredTool = {
+  definition?: unknown;
+  sourceInfo?: unknown;
+};
+
+type RegisteredToolDecorator = (registeredTool: RuntimeRegisteredTool) => void;
+
+type ExtensionRunnerToolDecorationState = {
+  original: (...args: unknown[]) => unknown;
+  wrapped: (...args: unknown[]) => unknown;
+  decorators: Set<RegisteredToolDecorator>;
+};
+
+type ExtensionRunnerPrototypeWithToolDisplay = {
+  getAllRegisteredTools?: (...args: unknown[]) => unknown;
+  [TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY]?: ExtensionRunnerToolDecorationState;
 };
 
 const decoratedToolDescriptors = new WeakMap<RuntimeToolDefinition, ToolPropertyDescriptorSnapshot>();
@@ -1534,6 +1554,57 @@ function installToolDisplayApi(getConfig: ConfigGetter): ToolDisplayApi {
   return api;
 }
 
+function installExtensionRunnerToolDecoration(decorator: RegisteredToolDecorator): void {
+  const prototype = ExtensionRunner.prototype as ExtensionRunnerPrototypeWithToolDisplay;
+  const original = prototype.getAllRegisteredTools;
+  if (typeof original !== "function") {
+    logToolDisplayDebug("ExtensionRunner.getAllRegisteredTools is unavailable; cross-extension tool decoration disabled.");
+    return;
+  }
+
+  let state = prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY];
+  if (!state) {
+    const decorators = new Set<RegisteredToolDecorator>();
+    const wrapped = function getAllRegisteredToolsWithToolDisplayDecoration(
+      this: unknown,
+      ...args: unknown[]
+    ): unknown {
+      const registeredTools = original.apply(this, args);
+      if (Array.isArray(registeredTools)) {
+        for (const registeredTool of registeredTools) {
+          for (const activeDecorator of decorators) {
+            try {
+              activeDecorator(registeredTool as RuntimeRegisteredTool);
+            } catch (error) {
+              logToolDisplayDebug("Cross-extension tool display decoration failed.", error);
+            }
+          }
+        }
+      }
+      return registeredTools;
+    };
+
+    state = { original, wrapped, decorators };
+    prototype.getAllRegisteredTools = wrapped;
+    prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY] = state;
+  }
+
+  state.decorators.add(decorator);
+  registerCleanup(() => {
+    state?.decorators.delete(decorator);
+    if (!state || state.decorators.size > 0) {
+      return;
+    }
+
+    if (prototype.getAllRegisteredTools === state.wrapped) {
+      prototype.getAllRegisteredTools = state.original;
+    }
+    if (prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY] === state) {
+      delete prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY];
+    }
+  });
+}
+
 export function registerToolDisplayOverrides(
   pi: ExtensionAPI,
   getConfig: ConfigGetter,
@@ -2146,12 +2217,16 @@ export function registerToolDisplayOverrides(
   const wrappedMcpToolNames = new Set<string>();
   registerCleanup(() => wrappedMcpToolNames.clear());
 
-  const decorateMcpToolCandidate = (candidate: unknown): void => {
+  const decorateMcpToolCandidate = (candidate: unknown, sourceInfo?: unknown): void => {
     if (getCustomOverrideForCandidate(candidate)) {
       return;
     }
 
-    if (!isMcpToolCandidate(candidate)) {
+    const detectionCandidate =
+      sourceInfo === undefined
+        ? candidate
+        : { ...toRecord(candidate), sourceInfo };
+    if (!isMcpToolCandidate(detectionCandidate)) {
       return;
     }
 
@@ -2215,6 +2290,17 @@ export function registerToolDisplayOverrides(
 
     wrappedMcpToolNames.add(toolName);
   };
+
+  installExtensionRunnerToolDecoration((registeredTool) => {
+    const definition = registeredTool.definition;
+    if (!definition || typeof definition !== "object" || Array.isArray(definition)) {
+      return;
+    }
+
+    if (!decorateCustomToolOverrideCandidate(definition)) {
+      decorateMcpToolCandidate(definition, registeredTool.sourceInfo);
+    }
+  });
 
   const installMcpRegistrationInterceptor = (): void => {
     const piWithInterception = pi as PiWithRegisterToolInterception;
