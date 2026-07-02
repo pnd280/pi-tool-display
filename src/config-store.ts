@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
 	BUILT_IN_TOOL_OVERRIDE_NAMES,
 	BASH_OUTPUT_MODES,
+	CUSTOM_TOOL_ARG_DISPLAY_MODES,
 	CUSTOM_TOOL_OUTPUT_MODES,
 	CUSTOM_TOOL_OVERRIDE_KINDS,
 	DEFAULT_TOOL_DISPLAY_CONFIG,
@@ -158,12 +159,19 @@ function toCustomToolOutputMode(value: unknown): CustomToolOverrideConfig["outpu
 		: "summary";
 }
 
+function toCustomToolArgDisplay(value: unknown): CustomToolOverrideConfig["argsDisplay"] {
+	return CUSTOM_TOOL_ARG_DISPLAY_MODES.includes(value as CustomToolOverrideConfig["argsDisplay"])
+		? (value as CustomToolOverrideConfig["argsDisplay"])
+		: "auto";
+}
+
 function normalizeCustomToolOverrideEntry(rawEntry: unknown): CustomToolOverrideConfig | undefined {
 	if (typeof rawEntry === "boolean") {
 		return {
 			enabled: rawEntry,
 			kind: "generic",
 			outputMode: "summary",
+			argsDisplay: "auto",
 		};
 	}
 
@@ -176,6 +184,7 @@ function normalizeCustomToolOverrideEntry(rawEntry: unknown): CustomToolOverride
 		enabled: toBoolean(source.enabled, true),
 		kind: toCustomToolOverrideKind(source.kind),
 		outputMode: toCustomToolOutputMode(source.outputMode),
+		argsDisplay: toCustomToolArgDisplay(source.argsDisplay),
 	};
 }
 

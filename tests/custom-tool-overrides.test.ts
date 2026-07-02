@@ -11,6 +11,7 @@ interface NormalizedCustomToolOverride {
 	enabled: boolean;
 	kind: "generic" | "mcp";
 	outputMode: "hidden" | "summary" | "preview";
+	argsDisplay: "auto" | "count" | "details";
 }
 
 interface ToolDisplayConfigWithCustomOverrides extends ToolDisplayConfig {
@@ -145,6 +146,17 @@ function renderToText(component: unknown): string {
 		.trim();
 }
 
+function renderToolCall(tool: RuntimeTool, args: unknown, context: Record<string, unknown> = {}): string {
+	assert.equal(typeof tool.renderCall, "function", `expected ${tool.name} to have renderCall`);
+	return renderToText(
+		tool.renderCall(
+			args,
+			createTheme(),
+			{ expanded: false, isPartial: true, argsComplete: true, state: {}, ...context },
+		),
+	);
+}
+
 function renderToolResult(tool: RuntimeTool, text: string, options: Record<string, unknown> = {}): string {
 	return renderToolRawResult(
 		tool,
@@ -178,10 +190,10 @@ test("normalizeToolDisplayConfig normalizes custom tool override shorthand, defa
 	const config = normalizeToolDisplayConfig({
 		customToolOverrides: {
 			ide_find_symbol: true,
-			" agent_gateway ": { outputMode: "preview" },
-			mcp_gateway: { enabled: true, kind: "mcp", outputMode: "hidden" },
+			" agent_gateway ": { outputMode: "preview", argsDisplay: "count" },
+			mcp_gateway: { enabled: true, kind: "mcp", outputMode: "hidden", argsDisplay: "details" },
 			disabled_tool: false,
-			invalid_kind: { enabled: true, kind: "terminal", outputMode: "verbose" },
+			invalid_kind: { enabled: true, kind: "terminal", outputMode: "verbose", argsDisplay: "inline" },
 			read: { enabled: true, kind: "mcp", outputMode: "summary" },
 			"": { enabled: true },
 			"   ": true,
@@ -189,11 +201,11 @@ test("normalizeToolDisplayConfig normalizes custom tool override shorthand, defa
 	}) as ToolDisplayConfigWithCustomOverrides;
 
 	assert.deepEqual(config.customToolOverrides, {
-		ide_find_symbol: { enabled: true, kind: "generic", outputMode: "summary" },
-		agent_gateway: { enabled: true, kind: "generic", outputMode: "preview" },
-		mcp_gateway: { enabled: true, kind: "mcp", outputMode: "hidden" },
-		disabled_tool: { enabled: false, kind: "generic", outputMode: "summary" },
-		invalid_kind: { enabled: true, kind: "generic", outputMode: "summary" },
+		ide_find_symbol: { enabled: true, kind: "generic", outputMode: "summary", argsDisplay: "auto" },
+		agent_gateway: { enabled: true, kind: "generic", outputMode: "preview", argsDisplay: "count" },
+		mcp_gateway: { enabled: true, kind: "mcp", outputMode: "hidden", argsDisplay: "details" },
+		disabled_tool: { enabled: false, kind: "generic", outputMode: "summary", argsDisplay: "auto" },
+		invalid_kind: { enabled: true, kind: "generic", outputMode: "summary", argsDisplay: "auto" },
 	});
 });
 
@@ -223,7 +235,7 @@ test("enabled generic custom tool override replaces existing extension renderers
 		renderResult: () => ({ render: () => ["RAW UNLISTED RESULT"] }),
 	};
 	const config = buildConfigWithCustomOverrides({
-		ide_find_symbol: { enabled: true, outputMode: "summary" },
+		ide_find_symbol: { enabled: true, outputMode: "summary", argsDisplay: "count" },
 		disabled_noisy_tool: { enabled: false, outputMode: "summary" },
 	});
 	const { api, eventHandlers } = createExtensionApiStub([enabledTool, disabledTool, unlistedTool]);
@@ -249,7 +261,7 @@ test("custom tool override decorates cross-extension registered definitions befo
 		renderResult: () => ({ render: () => ["RAW EXTERNAL RESULT"] }),
 	};
 	const config = buildConfigWithCustomOverrides({
-		external_registered_search_tool: { enabled: true, outputMode: "summary" },
+		external_registered_search_tool: { enabled: true, outputMode: "summary", argsDisplay: "count" },
 	});
 	const { api } = createExtensionApiStub([]);
 
@@ -259,6 +271,58 @@ test("custom tool override decorates cross-extension registered definitions befo
 	assert.equal(registeredTools[0]?.definition, externalTool);
 	assert.equal(renderToText(externalTool.renderCall?.({ pattern: "Widget" }, createTheme())), "external_registered_search_tool (1 arg)");
 	assert.equal(renderToolResult(externalTool, "alpha\nbeta\ngamma\n"), "↳ 3 lines returned • Ctrl+O to expand");
+});
+
+test("summary custom tool argsDisplay auto preserves original call details", async () => {
+	const detailTool: RuntimeTool = {
+		name: "original_detail_tool",
+		description: "Tool with a useful custom call renderer.",
+		parameters: {},
+		execute: () => {},
+		renderCall: (args: unknown) => ({
+			render: () => {
+				const argRecord = args as { pattern?: string; path?: string };
+				return [`original_detail_tool ${argRecord.pattern ?? ""} in ${argRecord.path ?? "."}`];
+			},
+		}),
+		renderResult: () => ({ render: () => ["RAW DETAIL RESULT"] }),
+	};
+	const config = buildConfigWithCustomOverrides({
+		original_detail_tool: { enabled: true, outputMode: "summary" },
+	});
+	const { api, eventHandlers } = createExtensionApiStub([detailTool]);
+
+	registerToolDisplayOverrides(api, () => config);
+	await runLifecycle(eventHandlers);
+
+	assert.equal(renderToolCall(detailTool, { pattern: "Widget", path: "src/" }), "original_detail_tool Widget in src/");
+	assert.equal(renderToolResult(detailTool, "alpha\nbeta\ngamma\n"), "↳ 3 lines returned • Ctrl+O to expand");
+});
+
+test("custom generic details arg display falls back to expanded JSON args", async () => {
+	const detailFallbackTool: RuntimeTool = {
+		name: "details_arg_tool",
+		description: "Tool without its own call renderer.",
+		parameters: {},
+		execute: () => {},
+	};
+	const config = buildConfigWithCustomOverrides({
+		details_arg_tool: { enabled: true, outputMode: "summary", argsDisplay: "details" },
+	});
+	const { api, eventHandlers } = createExtensionApiStub([detailFallbackTool]);
+
+	registerToolDisplayOverrides(api, () => config);
+	await runLifecycle(eventHandlers);
+
+	assert.equal(renderToolCall(detailFallbackTool, { query: "Widget", limit: 5 }), "details_arg_tool");
+	assert.equal(
+		renderToolCall(
+			detailFallbackTool,
+			{ path: "src/index.ts", options: { recursive: true }, tags: ["a", "b"] },
+			{ expanded: true },
+		),
+		'details_arg_tool\n\n{\n  "path": "src/index.ts",\n  "options": {\n    "recursive": true\n  },\n  "tags": [\n    "a",\n    "b"\n  ]\n}',
+	);
 });
 
 test("custom tool override defaults kind to generic unless the user chooses mcp", async () => {
@@ -275,7 +339,7 @@ test("custom tool override defaults kind to generic unless the user chooses mcp"
 		execute: () => {},
 	};
 	const config = buildConfigWithCustomOverrides({
-		remote_gateway: { enabled: true },
+		remote_gateway: { enabled: true, argsDisplay: "count" },
 		remote_gateway_structured: { enabled: true, kind: "mcp" },
 	});
 	const { api, eventHandlers } = createExtensionApiStub([genericTool, mcpTool]);
@@ -338,9 +402,9 @@ test("normalizeToolDisplayConfig preserves supported custom output modes and dro
 	}) as ToolDisplayConfigWithCustomOverrides;
 
 	assert.deepEqual(config.customToolOverrides, {
-		hidden_tool: { enabled: true, kind: "generic", outputMode: "hidden" },
-		summary_tool: { enabled: true, kind: "generic", outputMode: "summary" },
-		preview_tool: { enabled: true, kind: "generic", outputMode: "preview" },
+		hidden_tool: { enabled: true, kind: "generic", outputMode: "hidden", argsDisplay: "auto" },
+		summary_tool: { enabled: true, kind: "generic", outputMode: "summary", argsDisplay: "auto" },
+		preview_tool: { enabled: true, kind: "generic", outputMode: "preview", argsDisplay: "auto" },
 	});
 });
 
@@ -352,7 +416,7 @@ test("generic custom tool renderCall handles absent, non-object, and nested argu
 		execute: () => {},
 	};
 	const config = buildConfigWithCustomOverrides({
-		argument_probe: { enabled: true, outputMode: "summary" },
+		argument_probe: { enabled: true, outputMode: "summary", argsDisplay: "count" },
 	});
 	const { api, eventHandlers } = createExtensionApiStub([argumentProbe]);
 
@@ -452,7 +516,7 @@ test("custom tool override preserves execution contract, parameters, and prepare
 
 test("custom tool registered after lifecycle is decorated when it is explicitly opted in", async () => {
 	const config = buildConfigWithCustomOverrides({
-		late_custom_tool: { enabled: true, outputMode: "summary" },
+		late_custom_tool: { enabled: true, outputMode: "summary", argsDisplay: "count" },
 	});
 	const { api, eventHandlers } = createExtensionApiStub([]);
 

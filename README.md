@@ -185,7 +185,8 @@ Use `customToolOverrides` when another extension registers a noisy top-level too
     "ide_find_symbol": {
       "enabled": true,
       "kind": "generic",
-      "outputMode": "summary"
+      "outputMode": "summary",
+      "argsDisplay": "auto"
     },
     "custom_mcp_gateway": {
       "enabled": true,
@@ -203,6 +204,7 @@ Each entry supports:
 | `enabled` | boolean | `true` | Whether `pi-tool-display` should decorate this custom tool |
 | `kind` | string | `"generic"` | `generic` for plain compact output, or `mcp` for MCP-style call labels and result handling |
 | `outputMode` | string | `"summary"` | `hidden`, `summary`, or `preview` for this custom tool's result output |
+| `argsDisplay` | string | `"auto"` | Generic custom-tool call display: `auto`, `count`, or `details`. `auto` preserves original call details in `summary` result mode and uses argument counts otherwise. `details` preserves the original call renderer when present, or shows JSON args in the expanded tool details. |
 
 Boolean shorthand is also accepted:
 
@@ -218,7 +220,8 @@ Boolean shorthand is also accepted:
 Notes:
 
 - Built-in tool names (`read`, `grep`, `find`, `ls`, `bash`, `edit`, `write`) are ignored here; use `registerToolOverrides` for those.
-- `generic` call rendering shows the tool name and argument count, then compacts the result according to `outputMode`.
+- `generic` call rendering compacts the result according to `outputMode`; use `argsDisplay: "count"` to force the old `(n args)` call suffix.
+- `argsDisplay: "details"` is useful for tools like search adapters whose original call renderer already shows pattern/path details.
 - `mcp` call rendering understands MCP proxy-style arguments such as `tool`, `server`, `search`, `describe`, and `connect`.
 - Changes for already-registered tools take effect after `/reload`; tools registered later can be decorated as they register.
 
@@ -240,7 +243,8 @@ Notes:
     "ide_find_symbol": {
       "enabled": true,
       "kind": "generic",
-      "outputMode": "summary"
+      "outputMode": "summary",
+      "argsDisplay": "auto"
     },
     "custom_mcp_gateway": {
       "enabled": true,

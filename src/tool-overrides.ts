@@ -56,6 +56,7 @@ import {
 } from "./tool-metadata.js";
 import {
   BUILT_IN_TOOL_OVERRIDE_NAMES,
+  CUSTOM_TOOL_ARG_DISPLAY_MODES,
   CUSTOM_TOOL_OUTPUT_MODES,
   CUSTOM_TOOL_OVERRIDE_KINDS,
 } from "./types.js";
@@ -104,6 +105,7 @@ interface ToolRenderContextLike {
   args?: unknown;
   toolCallId?: string;
   state?: unknown;
+  lastComponent?: unknown;
   cwd?: string;
   argsComplete?: boolean;
   isError?: boolean;
@@ -130,6 +132,8 @@ interface BashToolOverrideOptions {
   shellPath?: string;
   commandPrefix?: string;
 }
+
+type OriginalToolCallRenderer = (args: unknown, theme: RenderTheme, context: ToolRenderContextLike) => unknown;
 
 const builtInToolCache = new Map<string, BuiltInTools>();
 const RTK_COMPACTION_LABEL = "compacted by RTK";
@@ -1213,12 +1217,19 @@ function toCustomToolOutputMode(value: unknown): CustomToolOverrideConfig["outpu
     : "summary";
 }
 
+function toCustomToolArgDisplay(value: unknown): CustomToolOverrideConfig["argsDisplay"] {
+  return CUSTOM_TOOL_ARG_DISPLAY_MODES.includes(value as CustomToolOverrideConfig["argsDisplay"])
+    ? (value as CustomToolOverrideConfig["argsDisplay"])
+    : "auto";
+}
+
 function normalizeRuntimeCustomToolOverride(rawEntry: unknown): CustomToolOverrideConfig | undefined {
   if (typeof rawEntry === "boolean") {
     return {
       enabled: rawEntry,
       kind: "generic",
       outputMode: "summary",
+      argsDisplay: "auto",
     };
   }
 
@@ -1231,6 +1242,7 @@ function normalizeRuntimeCustomToolOverride(rawEntry: unknown): CustomToolOverri
     enabled: typeof source.enabled === "boolean" ? source.enabled : true,
     kind: toCustomToolOverrideKind(source.kind),
     outputMode: toCustomToolOutputMode(source.outputMode),
+    argsDisplay: toCustomToolArgDisplay(source.argsDisplay),
   };
 }
 
@@ -1246,7 +1258,17 @@ function getRuntimeCustomToolOverride(
   return normalizeRuntimeCustomToolOverride(overrides[toolName]);
 }
 
-function formatGenericToolCallLine(
+function getEffectiveCustomToolArgsDisplay(
+  override: CustomToolOverrideConfig,
+): "count" | "details" {
+  if (override.argsDisplay === "auto") {
+    return override.outputMode === "summary" ? "details" : "count";
+  }
+
+  return override.argsDisplay;
+}
+
+function formatGenericToolCountCallLine(
   toolName: string,
   args: unknown,
   theme: RenderTheme,
@@ -1261,6 +1283,114 @@ function formatGenericToolCallLine(
     0,
     0,
   );
+}
+
+function stringifyCustomToolArgs(args: unknown): string | undefined {
+  const argRecord = toRecord(args);
+  if (Object.keys(argRecord).length === 0) {
+    return undefined;
+  }
+
+  const seen = new WeakSet<object>();
+  return JSON.stringify(
+    argRecord,
+    (_key, value: unknown) => {
+      if (typeof value === "bigint") {
+        return `${value.toString()}n`;
+      }
+      if (typeof value === "function") {
+        return `[Function ${value.name || "anonymous"}]`;
+      }
+      if (typeof value === "symbol") {
+        return value.toString();
+      }
+      if (value === undefined) {
+        return "[undefined]";
+      }
+      if (value && typeof value === "object") {
+        if (seen.has(value)) {
+          return "[Circular]";
+        }
+        seen.add(value);
+      }
+      return value;
+    },
+    2,
+  );
+}
+
+function truncateCustomToolArgsDetails(details: string): string {
+  const maxLength = 4_000;
+  if (details.length <= maxLength) {
+    return details;
+  }
+
+  return `${details.slice(0, maxLength - 1)}…`;
+}
+
+function renderOriginalCustomToolCall(
+  originalRenderCall: OriginalToolCallRenderer | undefined,
+  tool: RuntimeToolDefinition,
+  args: unknown,
+  theme: RenderTheme,
+  context: ToolRenderContextLike,
+): unknown {
+  if (!originalRenderCall) {
+    return undefined;
+  }
+
+  try {
+    return originalRenderCall.call(tool, args, theme, context);
+  } catch (error) {
+    logToolDisplayDebug("Custom tool original call renderer failed; using generic details fallback.", error);
+    return undefined;
+  }
+}
+
+function formatGenericToolDetailsCallLine(
+  toolName: string,
+  args: unknown,
+  theme: RenderTheme,
+  context: ToolRenderContextLike | undefined,
+): Text {
+  const title = theme.fg("toolTitle", theme.bold(toolName));
+  const details = stringifyCustomToolArgs(args);
+  if (!details) {
+    return new Text(title, 0, 0);
+  }
+
+  if (!context?.expanded) {
+    return new Text(title, 0, 0);
+  }
+
+  return new Text(
+    `${title}\n\n${theme.fg("toolOutput", truncateCustomToolArgsDetails(details))}`,
+    0,
+    0,
+  );
+}
+
+function formatGenericToolCallLine(
+  toolName: string,
+  args: unknown,
+  theme: RenderTheme,
+  context: ToolRenderContextLike | undefined,
+  override: CustomToolOverrideConfig,
+  originalRenderCall: OriginalToolCallRenderer | undefined,
+  tool: RuntimeToolDefinition,
+): unknown {
+  if (getEffectiveCustomToolArgsDisplay(override) === "count") {
+    return formatGenericToolCountCallLine(toolName, args, theme);
+  }
+
+  const originalCall = renderOriginalCustomToolCall(
+    originalRenderCall,
+    tool,
+    args,
+    theme,
+    context ?? {},
+  );
+  return originalCall ?? formatGenericToolDetailsCallLine(toolName, args, theme, context);
 }
 
 function renderCustomToolResult(
@@ -2186,17 +2316,28 @@ export function registerToolDisplayOverrides(
 
     const { toolName, override } = customOverride;
     const runtimeTool = candidate as RuntimeToolDefinition;
+    const originalRenderCall = typeof runtimeTool.renderCall === "function"
+      ? (runtimeTool.renderCall as OriginalToolCallRenderer)
+      : undefined;
     applyToolDisplayDecorationInPlace(
       runtimeTool,
       toolDisplayApi,
       {
         kind: override.kind,
         overrideExistingRenderers: true,
-        renderCall(args, theme) {
+        renderCall(args, theme, context) {
           if (override.kind === "mcp") {
             return formatMcpCallLine("mcp", "MCP Proxy", toRecord(args), theme);
           }
-          return formatGenericToolCallLine(toolName, args, theme);
+          return formatGenericToolCallLine(
+            toolName,
+            args,
+            theme,
+            context,
+            override,
+            originalRenderCall,
+            runtimeTool,
+          );
         },
         renderResult(result, options, theme) {
           return renderCustomToolResult(
