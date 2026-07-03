@@ -161,6 +161,20 @@ test("registerToolDisplayOverrides copies built-in prompt metadata onto overridd
 	assert.equal(byName.get("bash")?.promptGuidelines, undefined);
 });
 
+test("registerToolDisplayOverrides registers built-in display renderers during extension load for pre-bind history rendering", () => {
+	const { api, registeredTools } = createExtensionApiStub();
+
+	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+
+	const byName = new Map(registeredTools.map((tool) => [tool.name, tool]));
+	for (const name of ["read", "grep", "find", "ls", "bash", "edit", "write"] as const) {
+		const registeredTool = byName.get(name);
+		assert.ok(registeredTool, `expected '${name}' to be available before session_start`);
+		assert.equal(typeof registeredTool.renderCall, "function", `${name} has renderCall before session_start`);
+		assert.equal(typeof registeredTool.renderResult, "function", `${name} has renderResult before session_start`);
+	}
+});
+
 test("registerToolDisplayOverrides clones built-in parameter schemas so Pi TUI keeps extension renderers active", async () => {
 	const { api, registeredTools, eventHandlers } = createExtensionApiStub();
 

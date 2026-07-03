@@ -213,17 +213,19 @@ test("2: re-registered tools have renderCall and renderResult functions after re
   }
 });
 
-test("2: built-in tool overrides register before before_agent_start on reload", async () => {
+test("2: built-in tool overrides register before lifecycle events and re-register on reload", async () => {
   const { api, registeredTools, eventHandlers } = createExtensionApiStub();
   const expectedBuiltIns = ["bash", "edit", "find", "grep", "ls", "read", "write"];
 
   // First call registers all built-in renderers immediately so restored
   // history can capture them before session_start runs.
   registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-  assert.deepEqual(
-    registeredTools.map((t) => t.name).sort(),
-    expectedBuiltIns,
-  );
+  const firstImmediate = registeredTools.map((t) => t.name);
+  assert.deepEqual([...firstImmediate].sort(), expectedBuiltIns);
+
+  for (const toolName of ["read", "edit", "grep", "bash"] as const) {
+    assert.ok(firstImmediate.includes(toolName), `${toolName} registered before lifecycle events`);
+  }
 
   const beforeFirstTrigger = registeredTools.length;
   await eventHandlers.before_agent_start?.();
@@ -236,6 +238,11 @@ test("2: built-in tool overrides register before before_agent_start on reload", 
   // Simulate reload: call again and verify the second load also registers
   // all built-ins before the lifecycle safety pass.
   registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+  const countAfterReload = registeredTools.length;
+  assert.ok(
+    countAfterReload >= beforeFirstTrigger + expectedBuiltIns.length,
+    "built-in display overrides re-register during reload initialization",
+  );
   assert.deepEqual(
     registeredTools.slice(-expectedBuiltIns.length).map((t) => t.name).sort(),
     expectedBuiltIns,
