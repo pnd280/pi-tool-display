@@ -799,9 +799,65 @@ test("buildDiffSummaryText returns progressively shorter candidates for limited 
 test("buildDiffSummaryText handles zero stats", () => {
 	const stats = { added: 0, removed: 0, hunks: 0, files: 0 };
 	const result = buildDiffSummaryText(stats, 80);
-	// With zero stats, the first candidate "↳ diff +0 -0 • 0 hunks • 0 files" fits
 	assert.ok(result.includes("+0"));
 	assert.ok(result.includes("-0"));
+});
+
+test("buildDiffSummaryText omits file count for single-file stats", () => {
+	const result = buildDiffSummaryText({ added: 1, removed: 1, hunks: 1, files: 1 }, 80);
+	assert.ok(!result.includes("1 file"), `Expected no single-file count in summary: ${result}`);
+	assert.ok(!result.includes("1f"), `Expected no compact single-file count in summary: ${result}`);
+});
+
+test("buildDiffSummaryText includes file count for multi-file stats", () => {
+	const result = buildDiffSummaryText({ added: 2, removed: 2, hunks: 2, files: 2 }, 80);
+	assert.ok(result.includes("2 files"), `Expected multi-file count in summary: ${result}`);
+});
+
+test("renderEditDiffResult omits unified header file count for single-file diffs", () => {
+	const diff = [
+		"diff --git a/a.ts b/a.ts",
+		"--- a/a.ts",
+		"+++ b/a.ts",
+		"@@ -1 +1 @@",
+		"-old",
+		"+new",
+	].join("\n");
+	const component = renderEditDiffResult(
+		{ diff },
+		{ expanded: true, filePath: "a.ts" },
+		{ ...defaultConfig, diffViewMode: "unified" } as any,
+		passThroughTheme,
+		"",
+	);
+	const joined = renderInsideToolBox(component, 120).join("\n");
+	assert.ok(!joined.includes("1 file"), `Expected no single-file count in header: ${joined}`);
+});
+
+test("renderEditDiffResult includes unified header file count for multi-file diffs", () => {
+	const diff = [
+		"diff --git a/a.ts b/a.ts",
+		"--- a/a.ts",
+		"+++ b/a.ts",
+		"@@ -1 +1 @@",
+		"-old",
+		"+new",
+		"diff --git a/b.ts b/b.ts",
+		"--- a/b.ts",
+		"+++ b/b.ts",
+		"@@ -1 +1 @@",
+		"-before",
+		"+after",
+	].join("\n");
+	const component = renderEditDiffResult(
+		{ diff },
+		{ expanded: true, filePath: "a.ts" },
+		{ ...defaultConfig, diffViewMode: "unified" } as any,
+		passThroughTheme,
+		"",
+	);
+	const joined = renderInsideToolBox(component, 120).join("\n");
+	assert.ok(joined.includes("2 files"), `Expected multi-file count in header: ${joined}`);
 });
 
 // ─── renderWriteDiffResult with custom header label ────────────────────────

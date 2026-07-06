@@ -1891,7 +1891,7 @@ function renderHeaderRows(stats: DiffStats, mode: Exclude<DiffPresentationMode, 
 		: [
 			...buildDiffSummaryBasePieces(stats, theme),
 			theme.fg("muted", `${stats.hunks} ${pluralize(stats.hunks, "hunk")}`),
-			theme.fg("muted", `${stats.files} ${pluralize(stats.files, "file")}`),
+			...(stats.files > 1 ? [theme.fg("muted", `${stats.files} ${pluralize(stats.files, "file")}`)] : []),
 			theme.fg("muted", mode),
 		];
 
