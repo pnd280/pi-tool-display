@@ -130,6 +130,25 @@ test("isMcpToolCandidate recognizes supported MCP metadata shapes", () => {
 	assert.equal(isMcpToolCandidate({ name: "some_tool", description: "McPherson's tool" }), false);
 	assert.equal(isMcpToolCandidate({ name: "mcpify", description: "Tool to mcpify code" }), false);
 	assert.equal(
+		isMcpToolCandidate({ name: "workspace:search", description: "Search an indexed workspace." }),
+		false,
+		"a namespace separator alone is not MCP evidence",
+	);
+	assert.equal(
+		isMcpToolCandidate({
+			name: "agent_launch",
+			label: "Launch agents",
+			description: [
+				"Launch one or more named agents in owned Pi RPC child processes.",
+				"",
+				"Available agent definitions:",
+				"- researcher: Read-only research. tools=read,ffgrep,fffind,mcp",
+			].join("\n"),
+		}),
+		false,
+		"MCP appearing only in appended reference metadata is not tool identity evidence",
+	);
+	assert.equal(
 		isMcpToolCandidate({
 			name: "xcodebuild_list_sims",
 			description: "List available iOS simulators.",
@@ -189,6 +208,54 @@ test("registerTool decorates MCP definitions before capture and tracks definitio
 	const firstRenderCall = first.renderCall;
 	api.registerTool(first as never);
 	assert.equal(first.renderCall, firstRenderCall, "the same live definition is not wrapped twice");
+});
+
+test("namespaced non-MCP tools retain their native display renderers", () => {
+	const genericTool: RuntimeTool = {
+		name: "workspace:search",
+		description: "Search an indexed workspace.",
+		parameters: {},
+		renderCall: () => ({ render: () => ["NATIVE WORKSPACE CALL"] }),
+		renderResult: () => ({ render: () => ["NATIVE WORKSPACE RESULT"] }),
+	};
+	const originalRenderCall = genericTool.renderCall;
+	const originalRenderResult = genericTool.renderResult;
+	const { api } = createExtensionApiStub();
+	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+
+	api.registerTool(genericTool as never);
+
+	assert.equal(genericTool.renderCall, originalRenderCall);
+	assert.equal(genericTool.renderResult, originalRenderResult);
+	assert.equal(renderToText(genericTool.renderCall?.({}, createTheme())), "NATIVE WORKSPACE CALL");
+	assert.equal(genericTool.label, undefined);
+});
+
+test("agent_launch keeps its native renderer when only its appended roster mentions MCP", () => {
+	const agentLaunchTool: RuntimeTool = {
+		name: "agent_launch",
+		label: "Launch agents",
+		description: [
+			"Launch one or more named agents in owned Pi RPC child processes.",
+			"",
+			"Available agent definitions:",
+			"- researcher: Read-only research. tools=read,ffgrep,fffind,mcp",
+		].join("\n"),
+		parameters: {},
+		renderCall: () => ({ render: () => ["AGENT LAUNCH wait"] }),
+		renderResult: () => ({ render: () => ["AGENT RESULT"] }),
+	};
+	const originalRenderCall = agentLaunchTool.renderCall;
+	const originalRenderResult = agentLaunchTool.renderResult;
+	const { api } = createExtensionApiStub();
+	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+
+	api.registerTool(agentLaunchTool as never);
+
+	assert.equal(agentLaunchTool.renderCall, originalRenderCall);
+	assert.equal(agentLaunchTool.renderResult, originalRenderResult);
+	assert.equal(renderToText(agentLaunchTool.renderCall?.({}, createTheme())), "AGENT LAUNCH wait");
+	assert.equal(agentLaunchTool.label, "Launch agents");
 });
 
 test("ExtensionRunner interception decorates live definitions using isolated source metadata", () => {

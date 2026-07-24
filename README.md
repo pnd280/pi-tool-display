@@ -342,7 +342,7 @@ If your settings are not being applied:
 
 ### MCP or custom tool rendering not appearing
 
-MCP tools are decorated on their live registered definitions rather than by mutating the read-only metadata returned from `pi.getAllTools()`. Registration and Pi's registered-tool materialization paths apply the renderer regardless of session lifecycle ordering. If an MCP tool still appears unstyled, check that its name, description, source metadata, or parameter schema matches a supported MCP detection heuristic (`mcp`, `server:`, `ctx_`, `mcpServer`, `serverUrl`, or `server_name`).
+MCP tools are decorated on their live registered definitions rather than by mutating the read-only metadata returned from `pi.getAllTools()`. Registration and Pi's registered-tool materialization paths apply the renderer regardless of session lifecycle ordering. If an MCP tool still appears unstyled, check that its name, leading description paragraph, source metadata, or parameter schema matches a supported MCP detection heuristic (`mcp`, `ctx_`, `mcpServer`, `serverUrl`, or `server_name`). Later description sections may contain rosters or examples that mention unrelated tools, so they are not used as MCP identity evidence. A colon-delimited tool name is treated as ordinary namespacing unless other metadata identifies it as MCP.
 
 For non-MCP extension tools, or MCP-like tools that do not match the heuristics, add the exact tool name under `customToolOverrides` and run `/reload`. Use `kind: "generic"` for ordinary tools and `kind: "mcp"` for MCP proxy-style arguments.
 

@@ -74,6 +74,12 @@ export function extractPromptMetadata(tool: unknown): PromptMetadata {
 	};
 }
 
+function getDescriptionIdentitySummary(description: string): string {
+	const normalized = description.trimStart();
+	const paragraphBreak = normalized.search(/\r?\n[\t ]*\r?\n/u);
+	return paragraphBreak === -1 ? normalized : normalized.slice(0, paragraphBreak);
+}
+
 function hasMcpSourceInfo(value: unknown): boolean {
 	const sourceInfo = toRecord(value);
 	for (const [key, raw] of Object.entries(sourceInfo)) {
@@ -107,16 +113,18 @@ export function isMcpToolCandidate(tool: unknown): boolean {
 	if (name === "mcp") {
 		return true;
 	}
-	if (MCP_DESCRIPTION_PATTERN.test(description) || MCP_DESCRIPTION_PATTERN.test(label)) {
+	// Tool descriptions can append rosters or examples that mention an unrelated `mcp`
+	// tool. Only the leading identity paragraph is evidence about this tool itself.
+	if (
+		MCP_DESCRIPTION_PATTERN.test(getDescriptionIdentitySummary(description)) ||
+		MCP_DESCRIPTION_PATTERN.test(label)
+	) {
 		return true;
 	}
 	if (hasMcpSourceInfo(record.sourceInfo)) {
 		return true;
 	}
 	if (/^mcp[_-]/i.test(name) || /_mcp$/i.test(name)) {
-		return true;
-	}
-	if (name.includes(":")) {
 		return true;
 	}
 	if (/^ctx_/i.test(name)) {
