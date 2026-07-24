@@ -1,36 +1,20 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach } from "node:test";
+import { ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { disposeAll, resetDisposed } from "../src/disposable.ts";
 import { isMcpToolCandidate } from "../src/tool-metadata.ts";
 import { registerToolDisplayOverrides } from "../src/tool-overrides.ts";
 import { DEFAULT_TOOL_DISPLAY_CONFIG, type ToolDisplayConfig } from "../src/types.ts";
-
-// ─── Test Types ──────────────────────────────────────────────────────────────
 
 interface RenderThemeLike {
 	fg(color: string, value: string): string;
 	bold(value: string): string;
 }
 
-interface RegisteredToolLike {
-	name: string;
-	description?: string;
-	parameters?: unknown;
-	promptSnippet?: string;
-	promptGuidelines?: string[];
-	renderCall?: (...args: unknown[]) => unknown;
-	renderResult?: (...args: unknown[]) => unknown;
-	execute?: (...args: unknown[]) => unknown;
-}
-
-interface ToolEventHandlers {
-	session_start?: () => Promise<void> | void;
-	before_agent_start?: () => Promise<void> | void;
-}
-
 interface RuntimeTool extends Record<string, unknown> {
 	name: string;
-	description: string;
+	description?: string;
 	parameters?: unknown;
 	execute?: (...args: unknown[]) => unknown;
 	renderCall?: (...args: unknown[]) => unknown;
@@ -40,7 +24,21 @@ interface RuntimeTool extends Record<string, unknown> {
 	label?: string;
 }
 
-// ─── Test Helpers ────────────────────────────────────────────────────────────
+interface ToolEventHandlers {
+	session_start?: () => Promise<void> | void;
+	before_agent_start?: () => Promise<void> | void;
+}
+
+const EXTENSION_RUNNER_INTERCEPTOR_KEY = Symbol.for("pi-tool-display.extensionRunnerInterceptor.v1");
+type PatchableExtensionRunnerPrototype = {
+	getAllRegisteredTools: (...args: unknown[]) => unknown;
+	[EXTENSION_RUNNER_INTERCEPTOR_KEY]?: unknown;
+};
+
+afterEach(() => {
+	disposeAll();
+	resetDisposed();
+});
 
 function buildConfig(overrides: Partial<ToolDisplayConfig>): ToolDisplayConfig {
 	return {
@@ -53,46 +51,6 @@ function buildConfig(overrides: Partial<ToolDisplayConfig>): ToolDisplayConfig {
 	};
 }
 
-function withDefaultReadEditOwners(tools: RuntimeTool[] = []): RuntimeTool[] {
-	const names = new Set(tools.map((t) => t.name));
-	const defaults: RuntimeTool[] = ["read", "edit"]
-		.filter((name) => !names.has(name))
-		.map((name) => ({
-			name,
-			description: `Built-in ${name} tool`,
-			sourceInfo: { source: "builtin", path: `<builtin:${name}>` },
-		}));
-	return [...defaults, ...tools];
-}
-
-function createExtensionApiStub(allTools: RuntimeTool[] = []): {
-	api: ExtensionAPI;
-	registeredTools: RegisteredToolLike[];
-	runtimeTools: RuntimeTool[];
-	eventHandlers: ToolEventHandlers;
-} {
-	const registeredTools: RegisteredToolLike[] = [];
-	const eventHandlers: ToolEventHandlers = {};
-	const api = {
-		registerTool(tool: RegisteredToolLike): void {
-			registeredTools.push(tool);
-		},
-		on(event: keyof ToolEventHandlers, handler: () => Promise<void> | void): void {
-			eventHandlers[event] = handler;
-		},
-		getAllTools(): RuntimeTool[] {
-			return withDefaultReadEditOwners(allTools);
-		},
-	} as unknown as ExtensionAPI;
-
-	return { api, registeredTools, runtimeTools: allTools, eventHandlers };
-}
-
-async function runLifecycle(eventHandlers: ToolEventHandlers): Promise<void> {
-	await eventHandlers.session_start?.();
-	await eventHandlers.before_agent_start?.();
-}
-
 function createTheme(): RenderThemeLike {
 	return {
 		fg: (_color: string, value: string): string => value,
@@ -101,41 +59,80 @@ function createTheme(): RenderThemeLike {
 }
 
 function renderToText(component: unknown): string {
-	return (component as { render: (width: number) => string[] }).render(120).map((line) => line.trimEnd()).join("\n").trim();
+	return (component as { render(width: number): string[] })
+		.render(120)
+		.map((line) => line.trimEnd())
+		.join("\n")
+		.trim();
 }
 
-// ─── isMcpToolCandidate Unit Tests ───────────────────────────────────────────
+function createExtensionApiStub(metadataTools: readonly RuntimeTool[] = []): {
+	api: ExtensionAPI;
+	capturedTools: RuntimeTool[];
+	eventHandlers: ToolEventHandlers;
+} {
+	const capturedTools: RuntimeTool[] = [];
+	const eventHandlers: ToolEventHandlers = {};
+	const api = {
+		registerTool(tool: RuntimeTool): void {
+			// Pi may capture or clone a definition synchronously during registration.
+			capturedTools.push({ ...tool });
+		},
+		on(event: keyof ToolEventHandlers, handler: () => Promise<void> | void): void {
+			eventHandlers[event] = handler;
+		},
+		getAllTools(): RuntimeTool[] {
+			return [
+				{ name: "read", sourceInfo: { source: "builtin", path: "<builtin:read>" } },
+				{ name: "edit", sourceInfo: { source: "builtin", path: "<builtin:edit>" } },
+				...metadataTools,
+			];
+		},
+	} as unknown as ExtensionAPI;
+	return { api, capturedTools, eventHandlers };
+}
 
-test("isMcpToolCandidate returns true when name is 'mcp'", () => {
+function createExtensionRunnerWithTools(
+	tools: Array<{ definition: RuntimeTool; sourceInfo?: unknown }>,
+): ExtensionRunner {
+	const extension = {
+		path: "<test-extension>",
+		resolvedPath: "<test-extension>",
+		sourceInfo: { source: "local", path: "<test-extension>" },
+		handlers: new Map(),
+		tools: new Map(
+			tools.map(({ definition, sourceInfo }) => [
+				definition.name,
+				{
+					definition,
+					sourceInfo: sourceInfo ?? { source: "local", path: `<test:${definition.name}>` },
+				},
+			]),
+		),
+		messageRenderers: new Map(),
+		commands: new Map(),
+		flags: new Map(),
+		shortcuts: new Map(),
+	};
+
+	return new ExtensionRunner(
+		[extension] as unknown as ConstructorParameters<typeof ExtensionRunner>[0],
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[1],
+		process.cwd(),
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[3],
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[4],
+	);
+}
+
+test("isMcpToolCandidate recognizes supported MCP metadata shapes", () => {
 	assert.equal(isMcpToolCandidate({ name: "mcp", description: "unified gateway" }), true);
-});
-
-test("isMcpToolCandidate returns true when description contains whole word 'mcp' (case-insensitive)", () => {
-	assert.equal(isMcpToolCandidate({ name: "web_search", description: "MCP tool for web search" }), true);
-	assert.equal(isMcpToolCandidate({ name: "web_search", description: "mcp tool for web search" }), true);
 	assert.equal(isMcpToolCandidate({ name: "web_search", description: "An MCP-based search" }), true);
-});
-
-test("isMcpToolCandidate returns false when description has 'mcp' substring but not whole word", () => {
-	// 'mcp' as substring of a larger word should NOT match /\bmcp\b/i
 	assert.equal(isMcpToolCandidate({ name: "some_tool", description: "McPherson's tool" }), false);
-	assert.equal(isMcpToolCandidate({ name: "some_tool", description: "mcp_test function" }), false);
-	assert.equal(isMcpToolCandidate({ name: "some_tool", description: "mcpExample" }), false);
-});
-
-test("isMcpToolCandidate returns false for false positives (tool with 'mcp' in description not actually MCP)", () => {
-	// Tool named "mcpify" that mentions mcp in its description but isn't actually an MCP tool
-	// The word boundary in /\bmcp\b/i means "mcpm" and "mcpify" won't match
-	assert.equal(isMcpToolCandidate({ name: "mcpify", description: "Tool to mcpify your code" }), false);
-	assert.equal(isMcpToolCandidate({ name: "mcp_manager", description: "Manage mcp connections" }), true); // whole word
-});
-
-test("isMcpToolCandidate recognises pi-mcp-adapter direct tools through sourceInfo", () => {
+	assert.equal(isMcpToolCandidate({ name: "mcpify", description: "Tool to mcpify code" }), false);
 	assert.equal(
 		isMcpToolCandidate({
 			name: "xcodebuild_list_sims",
 			description: "List available iOS simulators.",
-			parameters: {},
 			sourceInfo: {
 				source: "local",
 				path: "C:/Users/Administrator/.pi/agent/extensions/pi-mcp-adapter/index.ts",
@@ -143,299 +140,120 @@ test("isMcpToolCandidate recognises pi-mcp-adapter direct tools through sourceIn
 		}),
 		true,
 	);
-});
-
-test("isMcpToolCandidate returns false when description is undefined", () => {
-	assert.equal(isMcpToolCandidate({ name: "random_tool" }), false);
-});
-
-test("isMcpToolCandidate returns false when description is empty string", () => {
-	assert.equal(isMcpToolCandidate({ name: "random_tool", description: "" }), false);
-});
-
-test("isMcpToolCandidate returns false when description is only whitespace", () => {
-	assert.equal(isMcpToolCandidate({ name: "random_tool", description: "   " }), false);
-});
-
-test("isMcpToolCandidate returns false when tool is null", () => {
-	assert.equal(isMcpToolCandidate(null), false);
-});
-
-test("isMcpToolCandidate returns false when tool is undefined", () => {
-	assert.equal(isMcpToolCandidate(undefined), false);
-});
-
-test("isMcpToolCandidate returns false when tool is a string", () => {
-	assert.equal(isMcpToolCandidate("mcp"), false);
-});
-
-// ─── MCP Decoration ──────────────────────────────────────────────────────────
-
-test("MCP tool receives renderCall and renderResult decorations after lifecycle", async () => {
-	const mcpTool: RuntimeTool = {
-		name: "mcp",
-		description: "Unified MCP gateway for status, discovery, reconnects, and proxy tool calls.",
-		parameters: {},
-		execute: () => {},
-	};
-	const { api, runtimeTools, eventHandlers } = createExtensionApiStub([mcpTool]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
-
-	assert.equal(typeof mcpTool.renderCall, "function", "MCP proxy should get renderCall");
-	assert.equal(typeof mcpTool.renderResult, "function", "MCP proxy should get renderResult");
-	assert.equal(mcpTool.label, "MCP Proxy");
-});
-
-test("MCP tool decoration preserves execute function", async () => {
-	const mcpTool: RuntimeTool = {
-		name: "mcp",
-		description: "Unified MCP gateway.",
-		parameters: {},
-		execute: () => "executed",
-	};
-	const { api, eventHandlers } = createExtensionApiStub([mcpTool]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
-
-	assert.equal(typeof mcpTool.execute, "function", "execute should be preserved");
-});
-
-test("MCP tool without execute function gets rendered without it", async () => {
-	// Tool from pi.getAllTools() that has no execute — rendering should still work
-	const mcpTool: RuntimeTool = {
-		name: "example_mcp",
-		description: "An MCP example tool for testing.",
-		parameters: {},
-	};
-	const { api, runtimeTools, eventHandlers } = createExtensionApiStub([mcpTool]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
-
-	assert.equal(typeof mcpTool.renderCall, "function", "should get renderCall even without execute");
-	assert.equal(typeof mcpTool.renderResult, "function", "should get renderResult even without execute");
-});
-
-test("MCP tool with missing parameters still gets decorations", async () => {
-	const mcpTool: RuntimeTool = {
-		name: "minimal_mcp",
-		description: "An MCP tool.",
-		// No parameters field
-		execute: () => {},
-	};
-	const { api, eventHandlers } = createExtensionApiStub([mcpTool]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
-
-	assert.equal(typeof mcpTool.renderCall, "function");
-	assert.equal(typeof mcpTool.renderResult, "function");
-});
-
-// ─── wrappedMcpToolNames: No Double Decoration ───────────────────────────────
-
-test("MCP tool is not decorated twice when registerMcpToolOverrides runs multiple times", async () => {
-	const mcpTool: RuntimeTool = {
-		name: "single_mcp",
-		description: "An MCP tool.",
-		parameters: {},
-		execute: () => {},
-	};
-	const { api, runtimeTools, eventHandlers } = createExtensionApiStub([mcpTool]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-
-	// Run lifecycle multiple times (simulating multiple session_start events)
-	await runLifecycle(eventHandlers);
-	await runLifecycle(eventHandlers);
-
-	// renderCall should only be set once — verify it's a function and calling it works
-	assert.equal(typeof mcpTool.renderCall, "function");
-	const firstRenderCall = mcpTool.renderCall;
-	// Running lifecycle again should not replace renderCall
-	await runLifecycle(eventHandlers);
-	assert.equal(mcpTool.renderCall, firstRenderCall, "renderCall should not be replaced on second decoration pass");
-});
-
-// ─── Late MCP Tool Registration (Race Condition) ─────────────────────────────
-
-test("MCP tool registered AFTER session_start but BEFORE before_agent_start gets decorated", async () => {
-	const { api, runtimeTools, eventHandlers } = createExtensionApiStub([]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-
-	// session_start fires
-	await eventHandlers.session_start?.();
-
-	// Another extension registers an MCP tool after session_start
-	const lateMcpTool: RuntimeTool = {
-		name: "late_registered_mcp",
-		description: "MCP tool registered after session start.",
-		parameters: {},
-		execute: () => {},
-	};
-	runtimeTools.push(lateMcpTool);
-
-	// before_agent_start fires — should discover the late tool
-	await eventHandlers.before_agent_start?.();
-
-	assert.equal(
-		typeof lateMcpTool.renderCall,
-		"function",
-		"late-registered MCP tool should be decorated at before_agent_start",
-	);
-});
-
-test("MCP tool discovered after both session_start and before_agent_start is decorated by delayed discovery", async () => {
-	const { api, runtimeTools, eventHandlers } = createExtensionApiStub([]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-
-	await runLifecycle(eventHandlers);
-
-	const veryLateMcpTool: RuntimeTool = {
-		name: "very_late_mcp",
-		description: "A tool using MCP protocol registered after lifecycle.",
-		parameters: {},
-		execute: () => {},
-	};
-	runtimeTools.push(veryLateMcpTool);
-
-	await new Promise((resolve) => setTimeout(resolve, 80));
-
-	assert.equal(
-		typeof veryLateMcpTool.renderCall,
-		"function",
-		"tool discovered after full lifecycle should be decorated by retry discovery",
-	);
-});
-
-test("MCP tools registered before lifecycle are all decorated after session_start", async () => {
-	const mcpTools: RuntimeTool[] = [
-		{ name: "mcp_user_search", description: "Search users via MCP.", parameters: {}, execute: () => {} },
-		{ name: "mcp_db_query", description: "Query database via MCP.", parameters: {}, execute: () => {} },
-	];
-	const { api, eventHandlers } = createExtensionApiStub(mcpTools);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await eventHandlers.session_start?.();
-
-	for (const tool of mcpTools) {
-		assert.equal(
-			typeof tool.renderCall,
-			"function",
-			`MCP tool '${tool.name}' should be decorated after session_start`,
-		);
+	for (const candidate of [null, undefined, "mcp", { name: "random_tool" }, { name: "random_tool", description: "" }]) {
+		assert.equal(isMcpToolCandidate(candidate), false);
 	}
 });
 
-// ─── MCP renderCall Output ───────────────────────────────────────────────────
-
-test("MCP renderCall shows tool target and arg count with no args", async () => {
-	const mcpTool: RuntimeTool = {
+test("Pi 0.81 ToolInfo metadata from getAllTools remains untouched through lifecycle", async () => {
+	const metadata = Object.freeze({
 		name: "mcp",
-		description: "Unified MCP gateway for status, discovery, reconnects, and proxy tool calls.",
-		parameters: {},
-		execute: () => {},
-	};
-	const { api, eventHandlers } = createExtensionApiStub([mcpTool]);
+		label: "Metadata MCP",
+		description: "Unified MCP gateway metadata.",
+		sourceInfo: Object.freeze({ source: "local", path: "<metadata:mcp>" }),
+	});
+	const originalKeys = Reflect.ownKeys(metadata);
+	const { api, eventHandlers } = createExtensionApiStub([metadata]);
 
 	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
+	await eventHandlers.session_start?.();
+	await eventHandlers.before_agent_start?.();
+	await new Promise((resolve) => setTimeout(resolve, 100));
 
-	const component = mcpTool.renderCall!({}, createTheme());
-	const rendered = (component as { render: (w: number) => string[] }).render(120).map(l => l.trimEnd()).join("\n").trim();
-	assert.equal(rendered, "MCP status (no args)");
+	assert.deepEqual(Reflect.ownKeys(metadata), originalKeys);
+	assert.equal("renderCall" in metadata, false);
+	assert.equal("renderResult" in metadata, false);
+	assert.equal("promptSnippet" in metadata, false);
+	assert.equal(metadata.label, "Metadata MCP");
 });
 
-test("MCP renderCall shows server:tool when both tool and server args are present", async () => {
-	const mcpTool: RuntimeTool = {
-		name: "mcp",
-		description: "Unified MCP gateway.",
-		parameters: {},
-		execute: () => {},
-	};
-	const { api, eventHandlers } = createExtensionApiStub([mcpTool]);
-
+test("registerTool decorates MCP definitions before capture and tracks definition identity", () => {
+	const { api, capturedTools } = createExtensionApiStub();
 	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
 
-	const component = mcpTool.renderCall!({ tool: "read_file", server: "filesystem" }, createTheme());
-	assert.equal(renderToText(component), "MCP call filesystem:read_file (2 args)");
+	const first: RuntimeTool = { name: "mcp", description: "First MCP definition.", execute: () => "first" };
+	const second: RuntimeTool = { name: "mcp", description: "Replacement MCP definition.", execute: () => "second" };
+	api.registerTool(first as never);
+	api.registerTool(second as never);
+
+	const captured = capturedTools.filter((tool) => tool.name === "mcp");
+	assert.equal(captured.length, 2);
+	assert.equal(typeof captured[0]?.renderCall, "function", "renderer must exist on the host's first clone");
+	assert.equal(typeof captured[1]?.renderResult, "function", "fresh same-name definition must also decorate");
+	assert.equal(typeof first.renderResult, "function");
+	assert.equal(typeof second.renderCall, "function");
+	assert.notEqual(first.renderCall, second.renderCall);
+	assert.equal(first.execute?.(), "first");
+	assert.equal(second.execute?.(), "second");
+
+	const firstRenderCall = first.renderCall;
+	api.registerTool(first as never);
+	assert.equal(first.renderCall, firstRenderCall, "the same live definition is not wrapped twice");
 });
 
-// ─── Existing MCP Adapter Renderers ──────────────────────────────────────────
+test("ExtensionRunner interception decorates live definitions using isolated source metadata", () => {
+	const directTool: RuntimeTool = {
+		name: "xcodebuild_list_sims",
+		description: "List available iOS simulators.",
+		parameters: {},
+	};
+	const { api } = createExtensionApiStub();
+	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
 
-test("pi-mcp-adapter tools with existing renderers are overridden by MCP display decoration", async () => {
+	const registered = createExtensionRunnerWithTools([
+		{
+			definition: directTool,
+			sourceInfo: {
+				source: "local",
+				path: "/home/test/.pi/agent/extensions/pi-mcp-adapter/index.ts",
+			},
+		},
+	]).getAllRegisteredTools();
+
+	assert.equal(registered[0]?.definition, directTool);
+	assert.equal(typeof directTool.renderCall, "function");
+	assert.equal(typeof directTool.renderResult, "function");
+	assert.equal(directTool.label, "MCP xcodebuild_list_sims");
+});
+
+test("MCP live decoration overrides renderers and supplies proxy prompt metadata", () => {
 	const config = buildConfig({ mcpOutputMode: "summary" });
 	const mcpTool: RuntimeTool = {
 		name: "mcp",
 		label: "MCP",
 		description: "MCP gateway - connect to MCP servers and call their tools",
 		parameters: {},
-		execute: () => {},
+		execute: () => "executed",
 		renderCall: () => ({ render: () => ["RAW MCP CALL"] }),
 		renderResult: () => ({ render: () => ["RAW MCP RESULT"] }),
 	};
-	const { api, eventHandlers } = createExtensionApiStub([mcpTool]);
-
+	const { api } = createExtensionApiStub();
 	registerToolDisplayOverrides(api, () => config);
-	await runLifecycle(eventHandlers);
-
-	const callText = renderToText(mcpTool.renderCall!({ tool: "read_file", server: "filesystem" }, createTheme()));
-	const resultText = renderToText(mcpTool.renderResult!({ content: [{ type: "text", text: "line 1\nline 2" }] }, { expanded: false }, createTheme()));
-
-	assert.equal(callText, "MCP call filesystem:read_file (2 args)");
-	assert.equal(resultText, "↳ 2 lines returned • Ctrl+O to expand");
-});
-
-// ─── Prompt Metadata ─────────────────────────────────────────────────────────
-
-test("MCP proxy tool gets promptSnippet and promptGuidelines", async () => {
-	const mcpTool: RuntimeTool = {
-		name: "mcp",
-		description: "Unified MCP gateway.",
-		parameters: {},
-		execute: () => {},
-	};
-	const { api, runtimeTools, eventHandlers } = createExtensionApiStub([mcpTool]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
+	api.registerTool(mcpTool as never);
 
 	assert.equal(
-		mcpTool.promptSnippet,
-		"Discover, inspect, and call MCP tools across configured servers",
+		renderToText(mcpTool.renderCall?.({ tool: "read_file", server: "filesystem" }, createTheme())),
+		"MCP call filesystem:read_file (2 args)",
 	);
+	assert.equal(
+		renderToText(
+			mcpTool.renderResult?.(
+				{ content: [{ type: "text", text: "line 1\nline 2" }] },
+				{ expanded: false, isPartial: false },
+				createTheme(),
+				{ isError: false },
+			),
+		),
+		"↳ 2 lines returned • Ctrl+O to expand",
+	);
+	assert.equal(mcpTool.promptSnippet, "Discover, inspect, and call MCP tools across configured servers");
 	assert.deepEqual(mcpTool.promptGuidelines, [
 		"Use mcp for MCP discovery first: search by capability, describe one exact tool, then call it.",
 	]);
+	assert.equal(mcpTool.execute?.(), "executed");
 });
 
-test("non-proxy MCP tool gets promptSnippet from its description", async () => {
-	// Tool description must contain "mcp" as a whole word for isMcpToolCandidate to match
-	const mcpTool: RuntimeTool = {
-		name: "web_search",
-		description: "Search the web for current information using an MCP tool.",
-		parameters: {},
-		execute: () => {},
-	};
-	const { api, runtimeTools, eventHandlers } = createExtensionApiStub([mcpTool]);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
-
-	assert.match(mcpTool.promptSnippet ?? "", /Search the web/);
-	assert.equal(mcpTool.promptGuidelines, undefined);
-});
-
-// ─── Config Controls ─────────────────────────────────────────────────────────
-
-test("MCP decoration is independent of registerToolOverrides config", async () => {
-	// MCP decoration happens regardless of registerToolOverrides settings
+test("multiple non-proxy MCP definitions decorate independently of built-in ownership", () => {
 	const config = buildConfig({
 		registerToolOverrides: {
 			read: false,
@@ -447,52 +265,92 @@ test("MCP decoration is independent of registerToolOverrides config", async () =
 			write: false,
 		},
 	});
-	const mcpTool: RuntimeTool = {
-		name: "mcp",
-		description: "Unified MCP gateway for status, discovery, reconnects, and proxy tool calls.",
-		parameters: {},
-		execute: () => {},
-	};
-	const { api, eventHandlers } = createExtensionApiStub([mcpTool]);
-
-	registerToolDisplayOverrides(api, () => config);
-	await runLifecycle(eventHandlers);
-
-	assert.equal(typeof mcpTool.renderCall, "function", "MCP decoration should work even with all built-in overrides disabled");
-});
-
-// ─── Multiple MCP Tools ──────────────────────────────────────────────────────
-
-test("multiple non-proxy MCP tools each get independent decorations", async () => {
 	const tools: RuntimeTool[] = [
-		{ name: "filesystem_list", description: "List files via MCP.", parameters: {}, execute: () => {} },
-		{ name: "db_query", description: "Query database via MCP.", parameters: {}, execute: () => {} },
-		{ name: "web_search", description: "Search via MCP.", parameters: {}, execute: () => {} },
+		{
+			name: "filesystem_list",
+			description: "List files via an MCP server.",
+		},
+		{
+			name: "database_query",
+			description: "Query a database through an MCP tool.",
+			parameters: {},
+		},
 	];
-	const { api, runtimeTools, eventHandlers } = createExtensionApiStub(tools);
-
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await runLifecycle(eventHandlers);
+	const { api } = createExtensionApiStub();
+	registerToolDisplayOverrides(api, () => config);
 
 	for (const tool of tools) {
-		assert.equal(typeof tool.renderCall, "function", `${tool.name} should have renderCall`);
-		assert.equal(typeof tool.renderResult, "function", `${tool.name} should have renderResult`);
+		api.registerTool(tool as never);
+		assert.equal(typeof tool.renderCall, "function", `${tool.name} renderCall`);
+		assert.equal(typeof tool.renderResult, "function", `${tool.name} renderResult`);
+		assert.match(tool.promptSnippet ?? "", /^(List files|Query a database)/);
+		assert.equal(tool.promptGuidelines, undefined);
 	}
 });
 
-// ─── Edge: getAllTools Throws ────────────────────────────────────────────────
+test("ExtensionRunner interceptor does not stack beneath a later delegating wrapper", () => {
+	const prototype = ExtensionRunner.prototype as unknown as PatchableExtensionRunnerPrototype;
+	const original = prototype.getAllRegisteredTools;
 
-test("registerMcpToolOverrides handles getAllTools throwing gracefully", async () => {
-	const { api, registeredTools, eventHandlers } = createExtensionApiStub([]);
+	try {
+		const first = createExtensionApiStub();
+		registerToolDisplayOverrides(first.api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+		const inner = prototype.getAllRegisteredTools;
+		assert.notEqual(inner, original);
 
-	// Override getAllTools to throw
-	(api as { getAllTools: () => unknown[] }).getAllTools = () => {
+		let outerCallCount = 0;
+		const outer = function outerRegisteredToolsWrapper(
+			this: unknown,
+			...args: unknown[]
+		): unknown {
+			outerCallCount += 1;
+			return inner.apply(this, args);
+		};
+		prototype.getAllRegisteredTools = outer;
+
+		disposeAll();
+		resetDisposed();
+		assert.equal(prototype.getAllRegisteredTools, outer);
+		assert.notEqual(prototype[EXTENSION_RUNNER_INTERCEPTOR_KEY], undefined);
+
+		const second = createExtensionApiStub();
+		registerToolDisplayOverrides(second.api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+		assert.equal(
+			prototype.getAllRegisteredTools,
+			outer,
+			"reload reuses the inner dispatcher instead of wrapping the outer interceptor",
+		);
+
+		const mcpTool: RuntimeTool = {
+			name: "mcp_composed_wrapper_test",
+			description: "MCP tool used to verify composed interception.",
+			parameters: {},
+		};
+		createExtensionRunnerWithTools([{ definition: mcpTool }]).getAllRegisteredTools();
+		assert.equal(outerCallCount, 1);
+		assert.equal(typeof mcpTool.renderCall, "function");
+
+		disposeAll();
+		resetDisposed();
+		prototype.getAllRegisteredTools = inner;
+		createExtensionRunnerWithTools([]).getAllRegisteredTools();
+		assert.equal(prototype.getAllRegisteredTools, original, "idle dispatcher retires after becoming top-level");
+		assert.equal(prototype[EXTENSION_RUNNER_INTERCEPTOR_KEY], undefined);
+	} finally {
+		disposeAll();
+		resetDisposed();
+		prototype.getAllRegisteredTools = original;
+		delete prototype[EXTENSION_RUNNER_INTERCEPTOR_KEY];
+	}
+});
+
+test("getAllTools failures remain non-fatal for lifecycle handling", async () => {
+	const { api, eventHandlers } = createExtensionApiStub();
+	(api as unknown as { getAllTools(): unknown[] }).getAllTools = () => {
 		throw new Error("getAllTools failed");
 	};
 
 	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-
-	// Should not throw during lifecycle
-	await runLifecycle(eventHandlers);
-	assert.ok(true, "should not throw when getAllTools fails");
+	await eventHandlers.session_start?.();
+	await eventHandlers.before_agent_start?.();
 });

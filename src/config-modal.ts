@@ -496,7 +496,9 @@ export async function runToolDisplayCommandHandler(
 		return;
 	}
 
-	if (!ctx.hasUI) {
+	const isTuiMode = ctx.mode === "tui"
+		|| (ctx.mode === undefined && ctx.hasUI);
+	if (!isTuiMode) {
 		ctx.ui.notify("/tool-display requires interactive TUI mode.", "warning");
 		return;
 	}

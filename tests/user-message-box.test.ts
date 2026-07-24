@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { UserMessageComponent } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/user-message.js";
 import {
   extractUserMessageMarkdownState,
+  extractUserMessageOutputPad,
 } from "../src/user-message-box-markdown.ts";
 import {
   patchUserMessageRenderPrototype,
@@ -252,6 +254,54 @@ test("extract returns undefined defaultTextStyle when value is not a record", ()
     }],
   });
   assert.equal(extracted?.defaultTextStyle, undefined);
+});
+
+test("extract sanitizes supported Markdown options", () => {
+  const extracted = extractUserMessageMarkdownState({
+    children: [{
+      text: "options",
+      theme: {},
+      options: {
+        preserveOrderedListMarkers: true,
+        preserveBackslashEscapes: false,
+        unsupported: true,
+      },
+    }],
+  });
+
+  assert.deepEqual(extracted?.options, {
+    preserveOrderedListMarkers: true,
+    preserveBackslashEscapes: false,
+  });
+});
+
+test("extract ignores malformed Markdown option values", () => {
+  const extracted = extractUserMessageMarkdownState({
+    children: [{
+      text: "options",
+      theme: {},
+      options: {
+        preserveOrderedListMarkers: "yes",
+        preserveBackslashEscapes: 1,
+      },
+    }],
+  });
+
+  assert.equal(extracted?.options, undefined);
+});
+
+test("extract preserves outputPad zero and defaults absent or invalid values", () => {
+  assert.equal(extractUserMessageOutputPad({ outputPad: 0 }), 0);
+  assert.equal(extractUserMessageOutputPad({ outputPad: 3 }), 3);
+  assert.equal(extractUserMessageOutputPad({}), 1);
+  assert.equal(extractUserMessageOutputPad({ outputPad: -1 }), 1);
+  assert.equal(extractUserMessageOutputPad({ outputPad: 1.5 }), 1);
+
+  const extracted = extractUserMessageMarkdownState({
+    outputPad: 0,
+    children: [{ text: "zero padding", theme: {} }],
+  });
+  assert.equal(extracted?.outputPad, 0);
 });
 
 // ===========================================================================
@@ -704,7 +754,11 @@ test("nativeRender produces top margin spacer and border when enabled and width 
   };
   patchNativeUserMessagePrototype(prototype, () => undefined, () => true);
   const rendered = prototype.render(40);
-  assert.equal(rendered[0], "", "first line is top margin spacer");
+  assert.equal(
+    rendered[0],
+    "\x1b]133;A\x07",
+    "first line is the prompt-zone marker plus top margin spacer",
+  );
   assert.ok(rendered[1]?.includes("╭"), "second line has top border");
   assert.ok(rendered.some((l) => l.includes("│")), "has content border lines");
   assert.ok(rendered.some((l) => l.includes("╰")), "has bottom border");
@@ -730,8 +784,49 @@ test("nativeRender invokes original for empty body content", () => {
   };
   patchNativeUserMessagePrototype(prototype, () => undefined, () => true);
   prototype.render(8);
-  // original called with content-width = max(1, 8-2-1*2) = max(1, 4) = 4
+  // Old peers have no outputPad, so the fallback remains 1 column per side.
   assert.equal(calledWith, 4);
+});
+
+test("nativeRender uses outputPad zero and invalidates cached output when it changes", () => {
+  let originalRenderCount = 0;
+  const prototype = {
+    outputPad: 0,
+    render: (width: number) => {
+      originalRenderCount++;
+      return [`body:${width}`];
+    },
+  } as PatchableUserMessagePrototype & { outputPad: number };
+  patchNativeUserMessagePrototype(prototype, () => undefined, () => true);
+
+  const zeroPadding = prototype.render(20);
+  assert.ok(zeroPadding.some((line) => line.includes("│body:18")));
+  assert.equal(originalRenderCount, 1);
+  assert.equal(prototype.render(20), zeroPadding);
+  assert.equal(originalRenderCount, 1);
+
+  prototype.outputPad = 2;
+  const twoColumnPadding = prototype.render(20);
+  assert.ok(twoColumnPadding.some((line) => line.includes("│  body:14")));
+  assert.notEqual(twoColumnPadding, zeroPadding);
+  assert.equal(originalRenderCount, 2);
+});
+
+test("nativeRender places one outer OSC 133 prompt zone around custom output", () => {
+  const prototype: PatchableUserMessagePrototype = {
+    render: () => [
+      "\x1b]133;A\x07nested\x1b]133;B\x07",
+      "content\x1b]133;C\x07",
+    ],
+  };
+  patchNativeUserMessagePrototype(prototype, () => undefined, () => true);
+
+  const rendered = prototype.render(30);
+  assert.ok(rendered[0]?.startsWith("\x1b]133;A\x07"));
+  assert.ok(rendered.at(-1)?.startsWith("\x1b]133;B\x07\x1b]133;C\x07"));
+  assert.equal((rendered.join("").match(/\x1b\]133;A\x07/g) ?? []).length, 1);
+  assert.equal((rendered.join("").match(/\x1b\]133;B\x07/g) ?? []).length, 1);
+  assert.equal((rendered.join("").match(/\x1b\]133;C\x07/g) ?? []).length, 1);
 });
 
 // ===========================================================================
@@ -845,6 +940,41 @@ test("markdown line renderer creates new renderer on state change", () => {
   assert.equal(rendererCreationCount, 2);
 });
 
+test("markdown line renderer cache includes options and outputPad", () => {
+  let rendererCreationCount = 0;
+  const renderMarkdown = createUserMessageMarkdownLineRenderer((state) => {
+    rendererCreationCount++;
+    return {
+      render() {
+        return [`renderer:${rendererCreationCount}`];
+      },
+    };
+  });
+  const instance = {};
+  const theme = {};
+
+  renderMarkdown(instance, {
+    text: "same",
+    theme,
+    options: { preserveOrderedListMarkers: true },
+    outputPad: 0,
+  }, 10);
+  renderMarkdown(instance, {
+    text: "same",
+    theme,
+    options: { preserveOrderedListMarkers: false },
+    outputPad: 0,
+  }, 10);
+  renderMarkdown(instance, {
+    text: "same",
+    theme,
+    options: { preserveOrderedListMarkers: false },
+    outputPad: 2,
+  }, 10);
+
+  assert.equal(rendererCreationCount, 3);
+});
+
 test("markdown line renderer uses separate cache per instance (WeakMap)", () => {
   let rendererCreationCount = 0;
   const renderMarkdown = createUserMessageMarkdownLineRenderer((state) => {
@@ -905,4 +1035,59 @@ test("nativeRender builds correct box structure with all required line types", (
   assert.ok(rendered.length >= 5);
   assert.equal(rendered.filter((l) => l.includes("│")).length, 4); // 2 content + 2 padding
   assert.equal(rendered.filter((l) => l.includes("╭") || l.includes("╰")).length, 2);
+});
+
+test("Pi 0.81 UserMessageComponent preserves native Markdown state and prompt zone", () => {
+  const identity = (text: string): string => text;
+  const markdownTheme = {
+    heading: identity,
+    link: identity,
+    linkUrl: identity,
+    code: identity,
+    codeBlock: identity,
+    codeBlockBorder: identity,
+    quote: identity,
+    quoteBorder: identity,
+    hr: identity,
+    listBullet: identity,
+    bold: identity,
+    italic: identity,
+    strikethrough: identity,
+    underline: identity,
+  };
+  const component = new UserMessageComponent(
+    "3. third\n7. seventh\n\nescaped \\*asterisk\\*",
+    markdownTheme,
+    0,
+  );
+
+  const contentBox = component.children[0] as unknown as {
+    children: Array<{ defaultTextStyle?: unknown }>;
+  };
+  const nativeMarkdown = contentBox.children[0];
+  assert.ok(nativeMarkdown);
+  // Avoid depending on global interactive-theme initialization in this unit test.
+  nativeMarkdown.defaultTextStyle = { color: identity };
+
+  const extracted = extractUserMessageMarkdownState(component);
+  assert.equal(extracted?.outputPad, 0);
+  assert.deepEqual(extracted?.options, {
+    preserveOrderedListMarkers: true,
+    preserveBackslashEscapes: true,
+  });
+
+  patchNativeUserMessagePrototype(
+    UserMessageComponent.prototype,
+    () => undefined,
+    () => true,
+  );
+  const rendered = component.render(40).map((line) =>
+    line.replace(/\x1b\[[0-9;]*m/g, "")
+  );
+
+  assert.equal(rendered[0], "\x1b]133;A\x07");
+  assert.ok(rendered.at(-1)?.startsWith("\x1b]133;B\x07\x1b]133;C\x07╰"));
+  assert.ok(rendered.some((line) => line.startsWith("│3. third")));
+  assert.ok(rendered.some((line) => line.startsWith("│7. seventh")));
+  assert.ok(rendered.some((line) => line.includes("escaped \\*asterisk\\*")));
 });

@@ -1,4 +1,4 @@
-// Track cleanup callbacks for reload safety
+// Track cleanup callbacks for extension-runtime shutdown safety
 let cleanupCallbacks: Array<() => void> = [];
 let isDisposed = false;
 

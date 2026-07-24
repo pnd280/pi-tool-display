@@ -14,6 +14,8 @@ import { renderBashCall } from "../src/bash-display.ts";
 import { registerThinkingLabeling } from "../src/thinking-label.ts";
 import registerNativeUserMessageBox from "../src/user-message-box-native.ts";
 import { createToolDisplayDebugLogger } from "../src/debug-logger.ts";
+import { registerCleanup, resetDisposed } from "../src/disposable.ts";
+import { onSessionShutdownCleanup } from "../src/extension-lifecycle.ts";
 import { loadToolDisplayConfig, saveToolDisplayConfig } from "../src/config-store.ts";
 import { DEFAULT_TOOL_DISPLAY_CONFIG, type ToolDisplayConfig } from "../src/types.ts";
 import type { PatchableUserMessagePrototype } from "../src/user-message-box-patch.ts";
@@ -130,6 +132,102 @@ const stubTheme = {
 // ---------------------------------------------------------------------------
 // 1. Basic reload detection
 // ---------------------------------------------------------------------------
+
+const SESSION_SHUTDOWN_REASONS = [
+  "quit",
+  "reload",
+  "new",
+  "resume",
+  "fork",
+] as const;
+
+test("session shutdown cleanup runs once for every shutdown reason", async () => {
+  for (const reason of SESSION_SHUTDOWN_REASONS) {
+    const { api, capturedHandlers } = createApiStub();
+    let cleanupCount = 0;
+    onSessionShutdownCleanup(api, () => {
+      cleanupCount += 1;
+    });
+
+    const shutdownHandler = capturedHandlers.find(
+      (handler) => handler.event === "session_shutdown",
+    )?.handler;
+    assert.ok(shutdownHandler, `session_shutdown handler registered for ${reason}`);
+
+    await shutdownHandler({ type: "session_shutdown", reason }, {});
+    await shutdownHandler({ type: "session_shutdown", reason }, {});
+    assert.equal(cleanupCount, 1, `${reason} cleanup is idempotent`);
+  }
+});
+
+test("all shutdown reasons reset registration guards and restore the native patch", async () => {
+  const proto = UserMessageComponent.prototype as PatchableUserMessagePrototype;
+
+  for (const reason of SESSION_SHUTDOWN_REASONS) {
+    const { api, capturedHandlers } = createApiStub();
+    registerThinkingLabeling(api);
+    registerNativeUserMessageBox(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+
+    assert.equal(
+      capturedHandlers.filter((handler) => handler.event === "message_update").length,
+      1,
+      `thinking handler initially registered for ${reason}`,
+    );
+    assert.ok(proto.__piUserMessageNativePatched, `native patch active before ${reason}`);
+
+    const initialShutdownHandlers = capturedHandlers.filter(
+      (handler) => handler.event === "session_shutdown",
+    );
+    for (const { handler } of initialShutdownHandlers) {
+      await handler({ type: "session_shutdown", reason }, {});
+      await handler({ type: "session_shutdown", reason }, {});
+    }
+
+    assert.equal(proto.__piUserMessageNativePatched, undefined, `native patch restored on ${reason}`);
+
+    registerThinkingLabeling(api);
+    registerNativeUserMessageBox(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+    assert.equal(
+      capturedHandlers.filter((handler) => handler.event === "message_update").length,
+      2,
+      `thinking guard reset on ${reason}`,
+    );
+    assert.ok(proto.__piUserMessageNativePatched, `native guard reset on ${reason}`);
+
+    const replacementShutdownHandlers = capturedHandlers
+      .filter((handler) => handler.event === "session_shutdown")
+      .slice(initialShutdownHandlers.length);
+    for (const { handler } of replacementShutdownHandlers) {
+      await handler({ type: "session_shutdown", reason: "quit" }, {});
+    }
+  }
+});
+
+test("entry-point disposable cleanup runs once for every shutdown reason", async () => {
+  try {
+    for (const reason of SESSION_SHUTDOWN_REASONS) {
+      const { api, capturedHandlers } = createApiStub();
+      toolDisplayExtension(api);
+
+      let cleanupCount = 0;
+      registerCleanup(() => {
+        cleanupCount += 1;
+      });
+
+      const shutdownHandlers = capturedHandlers.filter(
+        (handler) => handler.event === "session_shutdown",
+      );
+      for (const { handler } of shutdownHandlers) {
+        await handler({ type: "session_shutdown", reason }, {});
+        await handler({ type: "session_shutdown", reason }, {});
+      }
+
+      assert.equal(cleanupCount, 1, `disposeAll runs idempotently for ${reason}`);
+    }
+  } finally {
+    resetDisposed();
+  }
+});
 
 test("1: calling toolDisplayExtension twice (reload) does not throw", () => {
   const { api } = createApiStub();
@@ -387,7 +485,7 @@ test("3: multiple consecutive bash render calls do not create duplicate timers",
 // 4. MCP override cleanup
 // ---------------------------------------------------------------------------
 
-test("4: MCP tools are decorated on first registration (via session_start event)", () => {
+test("4: MCP tools are decorated when registered", () => {
   // isMcpToolCandidate checks for name==="mcp" or description matching \bmcp\b
   const mcpTool: Record<string, unknown> = {
     name: "weather",
@@ -396,7 +494,7 @@ test("4: MCP tools are decorated on first registration (via session_start event)
     execute: () => "sunny",
   };
 
-  const { api, eventHandlers } = createExtensionApiStub([mcpTool]);
+  const { api } = createExtensionApiStub();
 
   assert.equal(
     typeof mcpTool.renderCall,
@@ -404,33 +502,20 @@ test("4: MCP tools are decorated on first registration (via session_start event)
     "MCP tool has no renderCall before registration",
   );
 
-  // registerToolDisplayOverrides registers session_start handler;
-  // MCP tool decoration happens inside that handler
   registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-
-  // MCP tools not decorated yet (deferred to session_start)
-  assert.equal(
-    typeof mcpTool.renderCall,
-    "undefined",
-    "MCP tool not decorated until session_start fires",
-  );
-
-  // Trigger the session_start event
-  if (eventHandlers.session_start) {
-    eventHandlers.session_start();
-  }
+  api.registerTool(mcpTool as never);
 
   assert.ok(
     typeof mcpTool.renderCall === "function",
-    "MCP tool receives renderCall after session_start",
+    "MCP tool receives renderCall during registration",
   );
   assert.ok(
     typeof mcpTool.renderResult === "function",
-    "MCP tool receives renderResult after session_start",
+    "MCP tool receives renderResult during registration",
   );
 });
 
-test("4: MCP tools get re-decorated on reload (new wrappedMcpToolNames set)", () => {
+test("4: MCP tools stay decorated when registered after reload", () => {
   // isMcpToolCandidate checks for name==="mcp" or description matching \bmcp\b
   const mcpTool: Record<string, unknown> = {
     name: "weather",
@@ -439,27 +524,22 @@ test("4: MCP tools get re-decorated on reload (new wrappedMcpToolNames set)", ()
     execute: () => "sunny",
   };
 
-  // First call: create a stub and trigger session_start
-  const { api: api1, eventHandlers: handlers1 } = createExtensionApiStub([mcpTool]);
+  const { api: api1 } = createExtensionApiStub();
   registerToolDisplayOverrides(api1, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-  handlers1.session_start?.();
+  api1.registerTool(mcpTool as never);
 
   assert.ok(
     typeof mcpTool.renderCall === "function",
-    "MCP tool receives renderCall after first registration + session_start",
+    "MCP tool receives renderCall during first registration",
   );
-  const firstRenderCall = mcpTool.renderCall;
 
-  // Reload: create a NEW stub (new getAllTools result) and trigger session_start
-  const { api: api2, eventHandlers: handlers2 } = createExtensionApiStub([mcpTool]);
+  const { api: api2 } = createExtensionApiStub();
   registerToolDisplayOverrides(api2, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-  handlers2.session_start?.();
-
-  const secondRenderCall = mcpTool.renderCall;
+  api2.registerTool(mcpTool as never);
 
   assert.ok(
-    typeof secondRenderCall === "function",
-    "MCP tool has renderCall after reload",
+    typeof mcpTool.renderCall === "function",
+    "MCP tool has renderCall after reload registration",
   );
 });
 
@@ -906,7 +986,7 @@ test("11: registerToolDisplayOverrides creates fresh state on each call", () => 
   // - builtInToolCache (cleared)
   // - registeredBuiltInToolOverrides Set
   // - deferredBuiltInToolOverrides Map used for post-load safety checks
-  // - wrappedMcpToolNames Set
+  // - decorated MCP definition tracking
   // - ToolDisplayApi on globalThis
 
   const mcpTool: Record<string, unknown> = {
@@ -917,28 +997,22 @@ test("11: registerToolDisplayOverrides creates fresh state on each call", () => 
   };
 
   // First call with MCP tool
-  const stub1 = createExtensionApiStub([mcpTool]);
+  const stub1 = createExtensionApiStub();
   registerToolDisplayOverrides(stub1.api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-  // Trigger session_start to invoke registerMcpToolOverrides
-  stub1.eventHandlers.session_start?.();
+  stub1.api.registerTool(mcpTool as never);
 
   assert.ok(
     typeof mcpTool.renderCall === "function",
     "MCP tool decorated in first registration",
   );
 
-  const firstDeco = mcpTool.renderCall;
-
-  // Second call - fresh wrappedMcpToolNames set means re-decoration
-  const stub2 = createExtensionApiStub([mcpTool]);
+  // Second call uses fresh per-registration state.
+  const stub2 = createExtensionApiStub();
   registerToolDisplayOverrides(stub2.api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-  stub2.eventHandlers.session_start?.();
+  stub2.api.registerTool(mcpTool as never);
 
-  // The MCP tool is the same object, so it should have been re-decorated
-  // Even though the first call already decorated it, the second call's new
-  // wrappedMcpToolNames set doesn't know about it.
-  // The decoration may produce the same function or a new one; either is fine
-  // as long as renderCall is still a function.
+  // The same MCP tool remains decorated after the replacement runtime
+  // observes its registration.
   assert.ok(
     typeof mcpTool.renderCall === "function",
     "MCP tool still has renderCall after second registration",

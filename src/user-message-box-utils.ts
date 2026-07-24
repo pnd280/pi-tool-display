@@ -4,6 +4,9 @@ const OSC_PROMPT_CONTROL_SEQUENCE_PATTERN = /\x1b\](?:133|633);[A-Z](?:;[^\x07\x
 const USER_MESSAGE_BACKGROUND = "userMessageBg";
 const ANSI_BG_RESET = "\x1b[49m";
 const USER_MESSAGE_VERTICAL_PADDING_LINES = 1;
+const OSC133_ZONE_START = "\x1b]133;A\x07";
+const OSC133_ZONE_END = "\x1b]133;B\x07";
+const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 
 export interface UserMessageBackgroundTheme {
   bg?(color: string, text: string): string;
@@ -95,6 +98,18 @@ export function normalizeUserMessageContentLine(line: string): string {
   }
 
   return sanitizeUserMessageAnsi(line);
+}
+
+export function wrapUserMessagePromptZone(lines: string[]): string[] {
+  if (lines.length === 0) {
+    return lines;
+  }
+
+  const wrappedLines = [...lines];
+  wrappedLines[0] = `${OSC133_ZONE_START}${wrappedLines[0] ?? ""}`;
+  const finalIndex = wrappedLines.length - 1;
+  wrappedLines[finalIndex] = `${OSC133_ZONE_END}${OSC133_ZONE_FINAL}${wrappedLines[finalIndex] ?? ""}`;
+  return wrappedLines;
 }
 
 export function addUserMessageVerticalPadding(lines: string[]): string[] {

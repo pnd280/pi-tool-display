@@ -74,7 +74,10 @@ function createExtensionApiStub(allTools: RuntimeTool[] = []): {
 			registeredTools.push(tool);
 		},
 		on(event: keyof ToolEventHandlers, handler: () => Promise<void> | void): void {
-			eventHandlers[event] = handler;
+			eventHandlers[event] = async () => {
+				createExtensionRunnerWithTools(allTools).getAllRegisteredTools();
+				await handler();
+			};
 		},
 		getAllTools(): RuntimeTool[] {
 			const names = new Set(allTools.map((tool) => tool.name));
@@ -85,7 +88,12 @@ function createExtensionApiStub(allTools: RuntimeTool[] = []): {
 					description: `Built-in ${name} tool`,
 					sourceInfo: { source: "builtin", path: `<builtin:${name}>` },
 				}));
-			return [...defaultBuiltIns, ...allTools];
+			const metadata = allTools.map((tool) => ({
+				name: tool.name,
+				description: tool.description,
+				sourceInfo: tool.sourceInfo,
+			}));
+			return [...defaultBuiltIns, ...metadata];
 		},
 	} as unknown as ExtensionAPI;
 
@@ -512,6 +520,42 @@ test("custom tool override preserves execution contract, parameters, and prepare
 	assert.equal(contractTool.parameters, parameters);
 	assert.equal(typeof contractTool.renderCall, "function");
 	assert.equal(typeof contractTool.renderResult, "function");
+});
+
+test("registerTool decorates before host capture and decorates fresh same-name definitions", () => {
+	const capturedTools: RuntimeTool[] = [];
+	const eventHandlers: ToolEventHandlers = {};
+	const api = {
+		registerTool(tool: RuntimeTool): void {
+			capturedTools.push({ ...tool });
+		},
+		on(event: keyof ToolEventHandlers, handler: () => Promise<void> | void): void {
+			eventHandlers[event] = handler;
+		},
+		getAllTools(): RuntimeTool[] {
+			return [
+				{ name: "read", sourceInfo: { source: "builtin", path: "<builtin:read>" } },
+				{ name: "edit", sourceInfo: { source: "builtin", path: "<builtin:edit>" } },
+			];
+		},
+	} as unknown as ExtensionAPI;
+	const config = buildConfigWithCustomOverrides({
+		fresh_definition_tool: { enabled: true, outputMode: "summary", argsDisplay: "count" },
+	});
+	registerToolDisplayOverrides(api, () => config);
+
+	const first: RuntimeTool = { name: "fresh_definition_tool", description: "First definition." };
+	const second: RuntimeTool = { name: "fresh_definition_tool", description: "Replacement definition." };
+	api.registerTool(first as never);
+	api.registerTool(second as never);
+
+	const captured = capturedTools.filter((tool) => tool.name === "fresh_definition_tool");
+	assert.equal(captured.length, 2);
+	assert.equal(typeof captured[0]?.renderCall, "function", "first definition is decorated before capture");
+	assert.equal(typeof captured[1]?.renderCall, "function", "fresh same-name definition is decorated independently");
+	assert.equal(typeof first.renderResult, "function");
+	assert.equal(typeof second.renderResult, "function");
+	assert.notEqual(first.renderCall, second.renderCall);
 });
 
 test("custom tool registered after lifecycle is decorated when it is explicitly opted in", async () => {

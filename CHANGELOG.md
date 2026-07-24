@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Updated the development baseline to `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui` 0.81.1, with peer support widened through `^0.81.0`.
+- Treat Pi's `getAllTools()` results as read-only metadata and decorate live custom/MCP tool definitions by identity before registration or materialization.
+- Clean up extension-owned patches, renderers, and timers for every Pi session shutdown path, including reload, new session, resume, fork, and quit.
+
+### Fixed
+- Kept read-tool failures visible as bounded plain-text error previews even when successful read output is hidden.
+- Preserved external extension ownership of built-in tool names regardless of extension load order, without calling `getAllTools()` before Pi binds its runtime actions.
+- Preserved Pi 0.81 native user-message output padding, ordered-list markers, backslash escapes, and OSC 133 prompt zones in the bordered renderer.
+- Restricted the interactive settings modal to TUI mode while keeping direct `/tool-display` commands available in RPC mode.
+
+### Documentation
+- Documented the top-level `enabled` setting and corrected tool ownership, dynamic MCP decoration, and session cleanup guidance.
+
 ## [0.5.0] - 2026-07-03
 
 ### Added

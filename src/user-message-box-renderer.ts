@@ -3,6 +3,7 @@ import {
   truncateToWidth,
   visibleWidth,
   type DefaultTextStyle,
+  type MarkdownOptions,
   type MarkdownTheme,
 } from "@earendil-works/pi-tui";
 import {
@@ -11,6 +12,8 @@ import {
 } from "./user-message-box-patch.js";
 import {
   extractUserMessageMarkdownState,
+  extractUserMessageOutputPad,
+  type UserMessageMarkdownOptions,
   type UserMessageMarkdownState,
 } from "./user-message-box-markdown.js";
 
@@ -20,6 +23,7 @@ import {
   applyUserMessageBackground,
   normalizeUserMessageContentLine,
   normalizeUserMessageContentLines,
+  wrapUserMessagePromptZone,
   type UserMessageBackgroundTheme,
 } from "./user-message-box-utils.js";
 
@@ -32,6 +36,8 @@ interface CachedUserMessageMarkdownRenderer {
   text: string;
   theme: unknown;
   defaultTextStyle?: Record<string, unknown>;
+  options?: UserMessageMarkdownOptions;
+  outputPad: number;
   renderer: { render(width: number): string[] };
   renderedWidth: number;
   renderedLines: string[];
@@ -40,23 +46,26 @@ interface CachedUserMessageMarkdownRenderer {
 interface CachedUserMessageFinalOutput {
   width: number;
   theme: UserMessageTheme | undefined;
+  outputPad: number;
   hasMarkdownState: boolean;
   text?: string;
   markdownTheme?: unknown;
   defaultTextStyle?: Record<string, unknown>;
+  options?: UserMessageMarkdownOptions;
   output: string[];
 }
 
 interface CachedUserMessageBodyLines {
   width: number;
+  outputPad: number;
   lines: string[];
 }
 
 const MIN_BORDER_WIDTH = 8;
 const TITLE_TEXT = " user ";
-const CONTENT_HORIZONTAL_PADDING_COLUMNS = 1;
+const DEFAULT_CONTENT_HORIZONTAL_PADDING_COLUMNS = 1;
 const USER_MESSAGE_TOP_MARGIN_LINES = 1;
-const USER_MESSAGE_PATCH_VERSION = 8;
+const USER_MESSAGE_PATCH_VERSION = 9;
 const MAX_USER_MESSAGE_MARKDOWN_TEXT_LENGTH = 100_000;
 const MAX_USER_MESSAGE_MARKDOWN_LINE_COUNT = 2_000;
 
@@ -122,20 +131,31 @@ function buildBottomBorder(
   return colorUserBackground(theme, row);
 }
 
-function getUserMessageContentWidth(totalWidth: number): number {
-  return Math.max(
-    1,
-    totalWidth - 2 - CONTENT_HORIZONTAL_PADDING_COLUMNS * 2,
-  );
+function resolveUserMessageOutputPad(
+  outputPad: number | undefined,
+): number {
+  return typeof outputPad === "number"
+    && Number.isSafeInteger(outputPad)
+    && outputPad >= 0
+    ? outputPad
+    : DEFAULT_CONTENT_HORIZONTAL_PADDING_COLUMNS;
+}
+
+function getUserMessageContentWidth(
+  totalWidth: number,
+  outputPad: number,
+): number {
+  return Math.max(1, totalWidth - 2 - outputPad * 2);
 }
 
 function wrapContentLine(
   line: string,
   totalWidth: number,
+  outputPad: number,
   theme: UserMessageTheme | undefined,
 ): string {
-  const sidePadding = " ".repeat(CONTENT_HORIZONTAL_PADDING_COLUMNS);
-  const innerWidth = getUserMessageContentWidth(totalWidth);
+  const sidePadding = " ".repeat(outputPad);
+  const innerWidth = getUserMessageContentWidth(totalWidth, outputPad);
   const normalizedLine = normalizeUserMessageContentLine(line);
   const content = truncateToWidth(normalizedLine, innerWidth, "", true);
   const padding = " ".repeat(Math.max(0, innerWidth - visibleWidth(content)));
@@ -153,6 +173,7 @@ function createMarkdownRenderer(
     0,
     markdownState.theme as MarkdownTheme,
     markdownState.defaultTextStyle as DefaultTextStyle | undefined,
+    markdownState.options as MarkdownOptions | undefined,
   );
 }
 
@@ -198,22 +219,41 @@ function hasSameDefaultTextStyle(
   return true;
 }
 
+function hasSameMarkdownOptions(
+  left: UserMessageMarkdownOptions | undefined,
+  right: UserMessageMarkdownOptions | undefined,
+): boolean {
+  return left === right
+    || left?.preserveOrderedListMarkers === right?.preserveOrderedListMarkers
+      && left?.preserveBackslashEscapes === right?.preserveBackslashEscapes;
+}
+
 function hasSameMarkdownState(
-  cached: Pick<CachedUserMessageMarkdownRenderer, "text" | "theme" | "defaultTextStyle">,
+  cached: Pick<
+    CachedUserMessageMarkdownRenderer,
+    "text" | "theme" | "defaultTextStyle" | "options" | "outputPad"
+  >,
   state: UserMessageMarkdownState,
 ): boolean {
   return cached.text === state.text
     && cached.theme === state.theme
-    && hasSameDefaultTextStyle(cached.defaultTextStyle, state.defaultTextStyle);
+    && hasSameDefaultTextStyle(cached.defaultTextStyle, state.defaultTextStyle)
+    && hasSameMarkdownOptions(cached.options, state.options)
+    && cached.outputPad === resolveUserMessageOutputPad(state.outputPad);
 }
 
 function hasSameFinalOutputState(
   cached: CachedUserMessageFinalOutput,
   width: number,
   theme: UserMessageTheme | undefined,
+  outputPad: number,
   markdownState: UserMessageMarkdownState | undefined,
 ): boolean {
-  if (cached.width !== width || cached.theme !== theme) {
+  if (
+    cached.width !== width
+    || cached.theme !== theme
+    || cached.outputPad !== outputPad
+  ) {
     return false;
   }
 
@@ -227,6 +267,8 @@ function hasSameFinalOutputState(
         text: cached.text ?? "",
         theme: cached.markdownTheme,
         defaultTextStyle: cached.defaultTextStyle,
+        options: cached.options,
+        outputPad: cached.outputPad,
       },
       markdownState,
     );
@@ -235,6 +277,7 @@ function hasSameFinalOutputState(
 function toFinalOutputCacheEntry(
   width: number,
   theme: UserMessageTheme | undefined,
+  outputPad: number,
   markdownState: UserMessageMarkdownState | undefined,
   output: string[],
 ): CachedUserMessageFinalOutput {
@@ -242,6 +285,7 @@ function toFinalOutputCacheEntry(
     return {
       width,
       theme,
+      outputPad,
       hasMarkdownState: false,
       output,
     };
@@ -250,10 +294,12 @@ function toFinalOutputCacheEntry(
   return {
     width,
     theme,
+    outputPad,
     hasMarkdownState: true,
     text: markdownState.text,
     markdownTheme: markdownState.theme,
     defaultTextStyle: markdownState.defaultTextStyle,
+    options: markdownState.options,
     output,
   };
 }
@@ -301,6 +347,8 @@ export function createUserMessageMarkdownLineRenderer(
       text: markdownState.text,
       theme: markdownState.theme,
       defaultTextStyle: markdownState.defaultTextStyle,
+      options: markdownState.options,
+      outputPad: resolveUserMessageOutputPad(markdownState.outputPad),
       renderer,
       renderedWidth: width,
       renderedLines,
@@ -316,6 +364,7 @@ const renderCachedUserMessageMarkdownLines =
 function renderUserMessageBodyLines(
   instance: unknown,
   innerWidth: number,
+  outputPad: number,
   originalRender: (width: number) => string[],
   markdownState: UserMessageMarkdownState | undefined,
   originalBodyLineCache?: WeakMap<object, CachedUserMessageBodyLines>,
@@ -326,12 +375,12 @@ function renderUserMessageBodyLines(
 
   if (!markdownState) {
     const cached = originalBodyLineCache?.get(instance);
-    if (cached?.width === innerWidth) {
+    if (cached?.width === innerWidth && cached.outputPad === outputPad) {
       return cached.lines;
     }
 
     const lines = originalRender.call(instance, innerWidth) as string[];
-    originalBodyLineCache?.set(instance, { width: innerWidth, lines });
+    originalBodyLineCache?.set(instance, { width: innerWidth, outputPad, lines });
     return lines;
   }
 
@@ -376,18 +425,31 @@ export function patchNativeUserMessagePrototype(
           return originalRender.call(this, safeWidth) as string[];
         }
 
+        const outputPad = markdownState
+          ? resolveUserMessageOutputPad(markdownState.outputPad)
+          : extractUserMessageOutputPad(this);
         const theme = getTheme();
         if (canCacheFinalOutput) {
           const cached = finalOutputCache.get(this as object);
-          if (cached && hasSameFinalOutputState(cached, safeWidth, theme, markdownState)) {
+          if (
+            cached
+            && hasSameFinalOutputState(
+              cached,
+              safeWidth,
+              theme,
+              outputPad,
+              markdownState,
+            )
+          ) {
             return cached.output;
           }
         }
 
-        const innerWidth = getUserMessageContentWidth(safeWidth);
+        const innerWidth = getUserMessageContentWidth(safeWidth, outputPad);
         const lines = renderUserMessageBodyLines(
           this,
           innerWidth,
+          outputPad,
           originalRender,
           markdownState,
           originalBodyLineCache,
@@ -397,19 +459,25 @@ export function patchNativeUserMessagePrototype(
           contentLines.length > 0 ? contentLines : [""],
         );
 
-        const output = [
+        const output = wrapUserMessagePromptZone([
           ...Array.from({ length: USER_MESSAGE_TOP_MARGIN_LINES }, () => ""),
           buildTopBorder(safeWidth, theme),
           ...paddedContentLines.map((renderLine) =>
-            wrapContentLine(renderLine, safeWidth, theme),
+            wrapContentLine(renderLine, safeWidth, outputPad, theme),
           ),
           buildBottomBorder(safeWidth, theme),
-        ];
+        ]);
 
         if (canCacheFinalOutput) {
           finalOutputCache.set(
             this as object,
-            toFinalOutputCacheEntry(safeWidth, theme, markdownState, output),
+            toFinalOutputCacheEntry(
+              safeWidth,
+              theme,
+              outputPad,
+              markdownState,
+              output,
+            ),
           );
         }
 

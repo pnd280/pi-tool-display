@@ -28,7 +28,7 @@ interface RegisteredToolLike {
 	promptSnippet?: string;
 	promptGuidelines?: string[];
 	renderCall?: (args: unknown, theme: RenderThemeLike, context: RenderCallContextLike) => RenderComponentLike;
-	renderResult?: (result: unknown, options: unknown, theme: unknown) => RenderComponentLike;
+	renderResult?: (result: unknown, options: unknown, theme: unknown, context: { isError: boolean }) => RenderComponentLike;
 }
 
 interface ToolEventHandlers {
@@ -121,10 +121,10 @@ function renderToolResult(
 			{
 				content: [{ type: "text", text: payload.text }],
 				details: payload.details ?? {},
-				isError: payload.isError ?? false,
 			},
 			{ isPartial: payload.isPartial ?? false, expanded: payload.expanded ?? false },
 			createTheme(),
+			{ isError: payload.isError ?? false },
 		),
 	);
 }
@@ -168,6 +168,7 @@ test("current local-style config keeps read/search/MCP output modes distinct", a
 	]);
 
 	registerToolDisplayOverrides(api, () => config);
+	api.registerTool(runtimeTools[0] as never);
 	await runLifecycle(eventHandlers);
 
 	const registeredNames = new Set(registeredTools.map((tool) => tool.name));
@@ -247,6 +248,9 @@ test("registerToolDisplayOverrides preserves MCP prompt metadata for proxy and d
 	]);
 
 	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+	for (const tool of runtimeTools) {
+		api.registerTool(tool as never);
+	}
 	await runLifecycle(eventHandlers);
 
 	const byName = new Map(runtimeTools.map((tool) => [tool.name, tool]));
@@ -311,8 +315,10 @@ test("showTruncationHints=false suppresses backend truncation summaries across r
 	]);
 
 	registerToolDisplayOverrides(api, () => config);
-	await runLifecycle(eventHandlers);
 	const mcpTool = runtimeTools.find((tool) => tool.name === "mcp");
+	assert.ok(mcpTool);
+	api.registerTool(mcpTool as never);
+	await runLifecycle(eventHandlers);
 
 	assert.equal(
 		renderToolResult(registeredTools.find((tool) => tool.name === "read"), {
@@ -363,8 +369,10 @@ test("showRtkCompactionHints stays independent from showTruncationHints for summ
 	};
 
 	registerToolDisplayOverrides(api, () => config);
-	await runLifecycle(eventHandlers);
 	const mcpTool = runtimeTools.find((tool) => tool.name === "mcp");
+	assert.ok(mcpTool);
+	api.registerTool(mcpTool as never);
+	await runLifecycle(eventHandlers);
 
 	assert.match(
 		renderToolResult(registeredTools.find((tool) => tool.name === "read"), {
@@ -418,8 +426,10 @@ test("showRtkCompactionHints stays independent from showTruncationHints for prev
 	};
 
 	registerToolDisplayOverrides(api, () => config);
-	await runLifecycle(eventHandlers);
 	const mcpTool = runtimeTools.find((tool) => tool.name === "mcp");
+	assert.ok(mcpTool);
+	api.registerTool(mcpTool as never);
+	await runLifecycle(eventHandlers);
 
 	assert.match(
 		renderToolResult(registeredTools.find((tool) => tool.name === "read"), {
@@ -589,6 +599,55 @@ test("bash live partial output respects opencode collapse settings", async () =>
 			isPartial: true,
 		}),
 		"alpha\n... (2 more lines • Ctrl+O to expand)",
+	);
+});
+
+test("read errors remain visible and bounded in hidden mode with Pi 0.81 render context", async () => {
+	const config = buildConfig({
+		readOutputMode: "hidden",
+		previewLines: 2,
+	});
+	const { api, registeredTools, eventHandlers } = createExtensionApiStub();
+	registerToolDisplayOverrides(api, () => config);
+	await eventHandlers.before_agent_start?.();
+
+	const readTool = registeredTools.find((tool) => tool.name === "read");
+	const errorText = "ENOENT: missing file\nrequested: absent.ts\nworkspace: /tmp/project\n";
+	assert.equal(
+		renderToolResult(readTool, {
+			text: errorText,
+			isError: true,
+		}),
+		"↳ read failed\nENOENT: missing file\nrequested: absent.ts\n... (1 more line • Ctrl+O to expand)",
+	);
+	assert.equal(
+		renderToolResult(readTool, {
+			text: errorText,
+			isError: true,
+			expanded: true,
+		}),
+		"↳ read failed\nENOENT: missing file\nrequested: absent.ts\nworkspace: /tmp/project",
+	);
+});
+
+test("read errors retain the legacy result.isError fallback", async () => {
+	const config = buildConfig({ readOutputMode: "summary" });
+	const { api, registeredTools, eventHandlers } = createExtensionApiStub();
+	registerToolDisplayOverrides(api, () => config);
+	await eventHandlers.before_agent_start?.();
+
+	const readTool = registeredTools.find((tool) => tool.name === "read");
+	assert.ok(readTool?.renderResult);
+	assert.equal(
+		normalizeRenderedText(
+			readTool.renderResult(
+				{ content: [{ type: "text", text: "permission denied" }], isError: true },
+				{ isPartial: false, expanded: false },
+				createTheme(),
+				{ isError: false },
+			),
+		),
+		"↳ read failed\npermission denied",
 	);
 });
 

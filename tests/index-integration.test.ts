@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -135,6 +138,56 @@ test("before_agent_start handler refreshes capabilities without crashing", async
   await assert.doesNotReject(async () => beforeHandler());
 });
 
+test("capability refresh uses event ctx.cwd when available", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pi-tool-display-context-cwd-"));
+  try {
+    mkdirSync(join(cwd, ".pi", "extensions", "pi-rtk-optimizer"), {
+      recursive: true,
+    });
+
+    for (const eventName of ["session_start", "before_agent_start"] as const) {
+      const { api, capturedCommands, capturedHandlers } = createApiStub();
+      toolDisplayExtension(api);
+
+      const refreshHandler = capturedHandlers
+        .filter((handler) => handler.event === eventName)
+        .at(-1)?.handler;
+      assert.ok(refreshHandler, `${eventName} refresh handler captured`);
+
+      const notifications: string[] = [];
+      const ctx = {
+        cwd,
+        hasUI: true,
+        mode: "rpc",
+        ui: {
+          theme: { fg: (_color: string, text: string) => text },
+          notify: (message: string): void => {
+            notifications.push(message);
+          },
+        },
+      };
+
+      await refreshHandler({}, ctx);
+      const commandHandler = capturedCommands.find(
+        (command) => command.name === "tool-display",
+      )?.handler;
+      assert.ok(commandHandler, "tool-display command handler captured");
+      await commandHandler("show", ctx);
+
+      assert.ok(
+        notifications.some((message) => message.includes("rtkHints=off")),
+        `${eventName} detects RTK under ctx.cwd`,
+      );
+      assert.equal(
+        notifications.some((message) => message.includes("rtkHints=auto-off")),
+        false,
+      );
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("multiple calls to toolDisplayExtension are idempotent", () => {
   const { api, capturedTools, capturedCommands, capturedHandlers } = createApiStub();
 
@@ -212,7 +265,7 @@ test("graceful degradation: extension throws when on is missing", () => {
 });
 
 test("lifecycle events fire in expected order during a session lifecycle", async () => {
-  // Simulate the sequence: setup → before_agent_start → session_start
+  // Simulate the Pi 0.81 sequence: setup → session_start → before_agent_start
   const { api, capturedHandlers } = createApiStub();
 
   toolDisplayExtension(api);
@@ -228,11 +281,12 @@ test("lifecycle events fire in expected order during a session lifecycle", async
   assert.ok(sessionHandler, "session_start handler found");
 
   // Simulate a session lifecycle
-  await beforeHandler();
-  await sessionHandler(
-    {},
-    { ui: { theme: { fg: (_c: string, t: string) => t }, notify: () => {} } },
-  );
+  const lifecycleCtx = {
+    cwd: process.cwd(),
+    ui: { theme: { fg: (_c: string, t: string) => t }, notify: () => {} },
+  };
+  await sessionHandler({}, lifecycleCtx);
+  await beforeHandler({}, lifecycleCtx);
 
   // Simulate message lifecycle for thinking labels
   if (messageUpdateHandler) {

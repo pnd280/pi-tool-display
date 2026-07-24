@@ -36,6 +36,7 @@ function createPiStub(): {
 function createCtxStub(
 	hasUI: boolean,
 	customFn?: () => Promise<void>,
+	mode: "tui" | "rpc" | "json" | "print" | undefined = hasUI ? "tui" : "print",
 ): {
 	ctx: ExtensionCommandContext;
 	notifications: Notification[];
@@ -44,6 +45,7 @@ function createCtxStub(
 	return {
 		ctx: {
 			hasUI,
+			mode,
 			ui: {
 				notify: (message: string, level: string): void => {
 					notifications.push({ message, level });
@@ -262,6 +264,25 @@ test("empty args with TUI mode opens modal via ctx.ui.custom", async () => {
 	assert.equal(notifications.length, 0);
 });
 
+test("older UI contexts without mode still open the modal when hasUI is true", async () => {
+	const { api, getHandler } = createPiStub();
+	const { controller } = createControllerStub();
+	let customCalled = false;
+	const { ctx, notifications } = createCtxStub(true, async () => {
+		customCalled = true;
+	});
+	delete (ctx as unknown as { mode?: string }).mode;
+
+	registerToolDisplayCommand(api, controller);
+	const handler = getHandler();
+	assert.ok(handler);
+
+	await handler("", ctx);
+
+	assert.equal(customCalled, true);
+	assert.equal(notifications.length, 0);
+});
+
 test("empty args without TUI mode warns about TUI requirement", async () => {
 	const { api, getHandler } = createPiStub();
 	const { controller } = createControllerStub();
@@ -276,6 +297,41 @@ test("empty args without TUI mode warns about TUI requirement", async () => {
 	assert.equal(notifications.length, 1);
 	assert.match(notifications[0]?.message ?? "", /interactive TUI mode/i);
 	assert.equal(notifications[0]?.level, "warning");
+});
+
+test("empty args in RPC mode do not open the terminal custom modal", async () => {
+	const { api, getHandler } = createPiStub();
+	const { controller } = createControllerStub();
+	let customCalled = false;
+	const { ctx, notifications } = createCtxStub(true, async () => {
+		customCalled = true;
+	}, "rpc");
+
+	registerToolDisplayCommand(api, controller);
+	const handler = getHandler();
+	assert.ok(handler);
+
+	await handler("", ctx);
+
+	assert.equal(customCalled, false);
+	assert.equal(notifications.length, 1);
+	assert.match(notifications[0]?.message ?? "", /interactive TUI mode/i);
+});
+
+test("'show' remains available in RPC mode", async () => {
+	const { api, getHandler } = createPiStub();
+	const { controller } = createControllerStub();
+	const { ctx, notifications } = createCtxStub(true, undefined, "rpc");
+
+	registerToolDisplayCommand(api, controller);
+	const handler = getHandler();
+	assert.ok(handler);
+
+	await handler("show", ctx);
+
+	assert.equal(notifications.length, 1);
+	assert.match(notifications[0]?.message ?? "", /^tool-display: /);
+	assert.equal(notifications[0]?.level, "info");
 });
 
 test("unknown command shows usage hint", async () => {

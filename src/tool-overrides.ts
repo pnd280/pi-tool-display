@@ -152,6 +152,7 @@ const TOOL_DISPLAY_API_KEY = Symbol.for("pi-tool-display.api.v1");
 const TOOL_DISPLAY_PENDING_DECORATIONS_KEY = Symbol.for("pi-tool-display.pendingDecorations.v1");
 const TOOL_DISPLAY_REGISTER_TOOL_INTERCEPTOR_KEY = Symbol.for("pi-tool-display.registerToolInterceptor.v1");
 const TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY = Symbol.for("pi-tool-display.extensionRunnerInterceptor.v1");
+const TOOL_DISPLAY_BUILT_IN_DEFINITIONS_KEY = Symbol.for("pi-tool-display.builtInDefinitions.v1");
 const TOOL_DISPLAY_DECORATED_PROPERTIES = [
   "renderCall",
   "renderResult",
@@ -196,6 +197,7 @@ type ToolPropertyDescriptorSnapshot = Partial<Record<DecoratedPropertyName, Prop
 type GlobalWithToolDisplayApi = typeof globalThis & {
   [TOOL_DISPLAY_API_KEY]?: ToolDisplayApi;
   [TOOL_DISPLAY_PENDING_DECORATIONS_KEY]?: PendingToolDisplayDecoration[];
+  [TOOL_DISPLAY_BUILT_IN_DEFINITIONS_KEY]?: WeakSet<object>;
 };
 
 type PiWithRegisterToolInterception = ExtensionAPI & {
@@ -216,6 +218,7 @@ type ExtensionRunnerToolDecorationState = {
   original: (...args: unknown[]) => unknown;
   wrapped: (...args: unknown[]) => unknown;
   decorators: Set<RegisteredToolDecorator>;
+  retireWhenIdle: boolean;
 };
 
 type ExtensionRunnerPrototypeWithToolDisplay = {
@@ -1490,9 +1493,30 @@ function renderReadDisplayResult(
   options: ToolRenderResultOptions,
   config: ToolDisplayConfig,
   theme: RenderTheme,
+  context?: ToolRenderContextLike,
  ): Text {
   if (options.isPartial) {
     return partialResultText(theme, "reading...");
+  }
+
+  const rawOutput = extractTextOutput(result);
+  if (isToolError(result, context)) {
+    const lines = prepareOutputLines(rawOutput, options);
+    const maxLines = options.expanded
+      ? getExpandedPreviewLineLimit(lines, config)
+      : Math.max(1, config.previewLines);
+    let text = theme.fg("error", "↳ read failed");
+    if (lines.length > 0) {
+      const { shown, remaining } = previewLines(lines, maxLines);
+      text += `\n${shown
+        .map((line) => theme.fg("error", sanitizeAnsiForThemedOutput(line)))
+        .join("\n")}`;
+      text += formatTruncationHint(remaining, options.expanded, theme);
+      if (options.expanded) {
+        text += formatExpandedPreviewCapHint(lines, config, theme);
+      }
+    }
+    return textResult(text);
   }
 
   if (config.readOutputMode === "hidden") {
@@ -1500,7 +1524,6 @@ function renderReadDisplayResult(
   }
 
   const details = result.details as ReadToolDetails | undefined;
-  const rawOutput = extractTextOutput(result);
   const lines = prepareOutputLines(rawOutput, options);
   const hintCtx: PreviewHintContext = { lines, config, theme, options, details };
 
@@ -1671,8 +1694,8 @@ function installToolDisplayApi(getConfig: ConfigGetter): ToolDisplayApi {
       if (resolvedAdapter.renderResult && (overrideExisting || typeof decorated.renderResult !== "function")) {
         decorated.renderResult = resolvedAdapter.renderResult;
       } else if (kind === "read" && (overrideExisting || typeof decorated.renderResult !== "function")) {
-        decorated.renderResult = (result: ToolRenderInput, options: ToolRenderResultOptions, theme: RenderTheme) =>
-          renderReadDisplayResult(result, options, getConfig(), theme);
+        decorated.renderResult = (result: ToolRenderInput, options: ToolRenderResultOptions, theme: RenderTheme, context?: ToolRenderContextLike) =>
+          renderReadDisplayResult(result, options, getConfig(), theme, context);
       } else if (kind === "edit" && (overrideExisting || typeof decorated.renderResult !== "function")) {
         decorated.renderResult = (result: ToolRenderInput & { isError?: boolean }, options: ToolRenderResultOptions, theme: RenderTheme, context?: ToolRenderContextLike) =>
           renderEditDisplayResult(result, options, theme, context, resolvedAdapter, getConfig);
@@ -1710,6 +1733,71 @@ function installToolDisplayApi(getConfig: ConfigGetter): ToolDisplayApi {
   return api;
 }
 
+function getSharedBuiltInToolDefinitions(): WeakSet<object> {
+  const globalWithApi = globalThis as GlobalWithToolDisplayApi;
+  let definitions = globalWithApi[TOOL_DISPLAY_BUILT_IN_DEFINITIONS_KEY];
+  if (!definitions) {
+    definitions = new WeakSet<object>();
+    globalWithApi[TOOL_DISPLAY_BUILT_IN_DEFINITIONS_KEY] = definitions;
+  }
+  return definitions;
+}
+
+function suppressConflictingBuiltInDefinitions(runner: unknown): void {
+  const extensions = toRecord(runner).extensions;
+  if (!Array.isArray(extensions)) {
+    return;
+  }
+
+  const extensionToolMaps: Array<Map<unknown, unknown>> = [];
+  for (const extension of extensions) {
+    const tools = toRecord(extension).tools;
+    if (!(tools instanceof Map)) {
+      return;
+    }
+    extensionToolMaps.push(tools as Map<unknown, unknown>);
+  }
+
+  const ownedDefinitions = getSharedBuiltInToolDefinitions();
+  const registrations = new Map<
+    string,
+    Array<{ key: unknown; map: Map<unknown, unknown>; registeredTool: unknown; definition: object; owned: boolean }>
+  >();
+
+  for (const tools of extensionToolMaps) {
+    for (const [key, registeredTool] of tools) {
+      const definition = toRecord(registeredTool).definition;
+      if (!definition || typeof definition !== "object" || Array.isArray(definition)) {
+        continue;
+      }
+      const toolName = getTextField(definition, "name");
+      if (!toolName || !isBuiltInToolName(toolName)) {
+        continue;
+      }
+      const entries = registrations.get(toolName) ?? [];
+      entries.push({
+        key,
+        map: tools,
+        registeredTool,
+        definition,
+        owned: ownedDefinitions.has(definition),
+      });
+      registrations.set(toolName, entries);
+    }
+  }
+
+  for (const entries of registrations.values()) {
+    if (!entries.some((entry) => !entry.owned)) {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.owned && entry.map.get(entry.key) === entry.registeredTool) {
+        entry.map.delete(entry.key);
+      }
+    }
+  }
+}
+
 function installExtensionRunnerToolDecoration(decorator: RegisteredToolDecorator): void {
   const prototype = ExtensionRunner.prototype as ExtensionRunnerPrototypeWithToolDisplay;
   const original = prototype.getAllRegisteredTools;
@@ -1721,14 +1809,28 @@ function installExtensionRunnerToolDecoration(decorator: RegisteredToolDecorator
   let state = prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY];
   if (!state) {
     const decorators = new Set<RegisteredToolDecorator>();
+    let createdState: ExtensionRunnerToolDecorationState;
     const wrapped = function getAllRegisteredToolsWithToolDisplayDecoration(
       this: unknown,
       ...args: unknown[]
     ): unknown {
-      const registeredTools = original.apply(this, args);
+      if (
+        createdState.retireWhenIdle
+        && createdState.decorators.size === 0
+        && prototype.getAllRegisteredTools === createdState.wrapped
+      ) {
+        prototype.getAllRegisteredTools = createdState.original;
+        if (prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY] === createdState) {
+          delete prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY];
+        }
+        return createdState.original.apply(this, args);
+      }
+
+      suppressConflictingBuiltInDefinitions(this);
+      const registeredTools = createdState.original.apply(this, args);
       if (Array.isArray(registeredTools)) {
         for (const registeredTool of registeredTools) {
-          for (const activeDecorator of decorators) {
+          for (const activeDecorator of createdState.decorators) {
             try {
               activeDecorator(registeredTool as RuntimeRegisteredTool);
             } catch (error) {
@@ -1740,11 +1842,18 @@ function installExtensionRunnerToolDecoration(decorator: RegisteredToolDecorator
       return registeredTools;
     };
 
-    state = { original, wrapped, decorators };
+    createdState = {
+      original,
+      wrapped,
+      decorators,
+      retireWhenIdle: false,
+    };
+    state = createdState;
     prototype.getAllRegisteredTools = wrapped;
     prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY] = state;
   }
 
+  state.retireWhenIdle = false;
   state.decorators.add(decorator);
   registerCleanup(() => {
     state?.decorators.delete(decorator);
@@ -1752,22 +1861,14 @@ function installExtensionRunnerToolDecoration(decorator: RegisteredToolDecorator
       return;
     }
 
+    state.retireWhenIdle = true;
     if (prototype.getAllRegisteredTools === state.wrapped) {
       prototype.getAllRegisteredTools = state.original;
-    }
-    if (prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY] === state) {
-      delete prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY];
+      if (prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY] === state) {
+        delete prototype[TOOL_DISPLAY_EXTENSION_RUNNER_INTERCEPTOR_KEY];
+      }
     }
   });
-}
-
-function tryGetAllTools(pi: ExtensionAPI, debugMessage: string): unknown[] | undefined {
-  try {
-    return pi.getAllTools();
-  } catch (error) {
-    logToolDisplayDebug(debugMessage, error);
-    return undefined;
-  }
 }
 
 export function registerToolDisplayOverrides(
@@ -1788,63 +1889,11 @@ export function registerToolDisplayOverrides(
   const clonedParameters = createLazyClonedParameters(bootstrapTools);
   const writeExecutionMetaByToolCallId = new Map<string, WriteExecutionMeta>();
   const registeredBuiltInToolOverrides = new Set<BuiltInToolOverrideName>();
+  const ownedBuiltInToolDefinitions = getSharedBuiltInToolDefinitions();
 
-  const isExternallyOwnedBuiltInTool = (toolName: BuiltInToolOverrideName): boolean => {
-    const allTools = tryGetAllTools(pi, "Built-in tool override ownership discovery unavailable during extension load; registering renderer for pre-bind history rendering.");
-    if (!allTools) {
-      return false;
-    }
-
-    const currentOwner = allTools.find((tool) => getTextField(tool, "name") === toolName);
-    const sourceInfo = toRecord(toRecord(currentOwner).sourceInfo);
-    const source = getTextField(sourceInfo, "source");
-    if (currentOwner && source && source !== "builtin") {
-      logToolDisplayDebug("Skipped built-in tool display override because another tool owner is active.", {
-        toolName,
-        source,
-        path: getTextField(sourceInfo, "path") ?? "unknown",
-      });
-      return true;
-    }
-
-    return false;
-  };
-
-  const getExternalBuiltInToolOwner = (
-    toolName: BuiltInToolOverrideName,
-  ): { toolName: BuiltInToolOverrideName; source: string; path: string } | undefined => {
-    let allTools: unknown[] = [];
-    try {
-      allTools = pi.getAllTools();
-    } catch (error) {
-      logToolDisplayDebug("Built-in tool override ownership discovery unavailable during load.", error);
-      return undefined;
-    }
-
-    const currentOwner = allTools.find((tool) => getTextField(tool, "name") === toolName);
-    const sourceInfo = toRecord(toRecord(currentOwner).sourceInfo);
-    const source = getTextField(sourceInfo, "source");
-    if (!currentOwner || !source || source === "builtin") {
-      return undefined;
-    }
-
-    return {
-      toolName,
-      source,
-      path: getTextField(sourceInfo, "path") ?? "unknown",
-    };
-  };
-
-  const shouldSkipBuiltInToolOverride = (
-    toolName: BuiltInToolOverrideName,
-  ): boolean => {
-    const externalOwner = getExternalBuiltInToolOwner(toolName);
-    if (!externalOwner) {
-      return false;
-    }
-
-    logToolDisplayDebug("Skipped built-in tool display override because another tool owner is active.", externalOwner);
-    return true;
+  const registerBuiltInRuntimeTool = (tool: RuntimeToolDefinition): void => {
+    ownedBuiltInToolDefinitions.add(tool);
+    registerRuntimeTool(pi, tool);
   };
 
   const registerIfOwned = (
@@ -1852,9 +1901,8 @@ export function registerToolDisplayOverrides(
     register: () => void,
   ): void => {
     if (
-      registeredBuiltInToolOverrides.has(toolName) ||
-      !getConfig().registerToolOverrides[toolName] ||
-      isExternallyOwnedBuiltInTool(toolName)
+      registeredBuiltInToolOverrides.has(toolName)
+      || !getConfig().registerToolOverrides[toolName]
     ) {
       return;
     }
@@ -1896,21 +1944,21 @@ export function registerToolDisplayOverrides(
   };
 
   registerIfOwned("read", () => {
-    registerRuntimeTool(pi, {
+    registerBuiltInRuntimeTool({
       name: "read",
       label: "read",
       ...createBuiltinToolBase("read"),
       renderCall(args, theme) {
         return renderReadDisplayCall(args, theme);
       },
-      renderResult(result, options, theme) {
-        return renderReadDisplayResult(result, options, getConfig(), theme);
+      renderResult(result, options, theme, context) {
+        return renderReadDisplayResult(result, options, getConfig(), theme, context);
       },
     });
   });
 
   registerIfOwned("grep", () => {
-    registerRuntimeTool(pi, {
+    registerBuiltInRuntimeTool({
       name: "grep",
     label: "grep",
     ...createBuiltinToolBase("grep"),
@@ -1928,7 +1976,7 @@ export function registerToolDisplayOverrides(
   });
 
   registerIfOwned("find", () => {
-    registerRuntimeTool(pi, {
+    registerBuiltInRuntimeTool({
       name: "find",
     label: "find",
     ...createBuiltinToolBase("find"),
@@ -1943,7 +1991,7 @@ export function registerToolDisplayOverrides(
   });
 
   registerIfOwned("ls", () => {
-    registerRuntimeTool(pi, {
+    registerBuiltInRuntimeTool({
       name: "ls",
     label: "ls",
     ...createBuiltinToolBase("ls"),
@@ -1958,7 +2006,7 @@ export function registerToolDisplayOverrides(
   });
 
   registerIfOwned("edit", () => {
-    registerRuntimeTool(pi, {
+    registerBuiltInRuntimeTool({
       name: "edit",
     label: "edit",
     description: bootstrapTools.edit.description,
@@ -1984,7 +2032,7 @@ export function registerToolDisplayOverrides(
   });
 
   registerIfOwned("write", () => {
-    registerRuntimeTool(pi, {
+    registerBuiltInRuntimeTool({
       name: "write",
     label: "write",
     description: bootstrapTools.write.description,
@@ -2060,7 +2108,7 @@ export function registerToolDisplayOverrides(
   });
 
   registerIfOwned("bash", () => {
-    registerRuntimeTool(pi, {
+    registerBuiltInRuntimeTool({
       name: "bash",
     label: "bash",
     ...createBuiltinToolBase("bash"),
@@ -2136,8 +2184,7 @@ export function registerToolDisplayOverrides(
     });
   });
 
-  const wrappedCustomToolNames = new Set<string>();
-  registerCleanup(() => wrappedCustomToolNames.clear());
+  const decoratedCustomToolDefinitions = new WeakSet<object>();
 
   const getCustomOverrideForCandidate = (candidate: unknown): {
     toolName: string;
@@ -2158,8 +2205,11 @@ export function registerToolDisplayOverrides(
 
   const decorateCustomToolOverrideCandidate = (candidate: unknown): boolean => {
     const customOverride = getCustomOverrideForCandidate(candidate);
-    if (!customOverride || wrappedCustomToolNames.has(customOverride.toolName)) {
-      return customOverride !== undefined;
+    if (!customOverride) {
+      return false;
+    }
+    if (!candidate || typeof candidate !== "object" || decoratedCustomToolDefinitions.has(candidate)) {
+      return true;
     }
 
     const { toolName, override } = customOverride;
@@ -2167,7 +2217,7 @@ export function registerToolDisplayOverrides(
     const originalRenderCall = typeof runtimeTool.renderCall === "function"
       ? (runtimeTool.renderCall as OriginalToolCallRenderer)
       : undefined;
-    applyToolDisplayDecorationInPlace(
+    const decorated = applyToolDisplayDecorationInPlace(
       runtimeTool,
       toolDisplayApi,
       {
@@ -2199,12 +2249,13 @@ export function registerToolDisplayOverrides(
       },
     );
 
-    wrappedCustomToolNames.add(toolName);
+    if (decorated) {
+      decoratedCustomToolDefinitions.add(runtimeTool);
+    }
     return true;
   };
 
-  const wrappedMcpToolNames = new Set<string>();
-  registerCleanup(() => wrappedMcpToolNames.clear());
+  const decoratedMcpToolDefinitions = new WeakSet<object>();
 
   const decorateMcpToolCandidate = (candidate: unknown, sourceInfo?: unknown): void => {
     if (getCustomOverrideForCandidate(candidate)) {
@@ -2220,7 +2271,13 @@ export function registerToolDisplayOverrides(
     }
 
     const toolName = getTextField(candidate, "name");
-    if (!toolName || wrappedMcpToolNames.has(toolName)) {
+    if (
+      !toolName
+      || isBuiltInToolName(toolName)
+      || !candidate
+      || typeof candidate !== "object"
+      || decoratedMcpToolDefinitions.has(candidate)
+    ) {
       return;
     }
 
@@ -2250,7 +2307,7 @@ export function registerToolDisplayOverrides(
           };
 
     const runtimeTool = candidate as RuntimeToolDefinition;
-    applyToolDisplayDecorationInPlace(
+    const decorated = applyToolDisplayDecorationInPlace(
       runtimeTool,
       toolDisplayApi,
       {
@@ -2269,6 +2326,10 @@ export function registerToolDisplayOverrides(
         },
       },
     );
+    if (!decorated) {
+      return;
+    }
+
     Object.assign(runtimeTool, {
       label: toolLabel,
       description: toolDescription,
@@ -2276,8 +2337,7 @@ export function registerToolDisplayOverrides(
       parameters,
       prepareArguments: prepareArgumentsDelegate,
     });
-
-    wrappedMcpToolNames.add(toolName);
+    decoratedMcpToolDefinitions.add(runtimeTool);
   };
 
   installExtensionRunnerToolDecoration((registeredTool) => {
@@ -2304,7 +2364,6 @@ export function registerToolDisplayOverrides(
       this: ExtensionAPI,
       tool: ToolDefinition,
     ): void {
-      originalRegisterTool.call(this, tool);
       try {
         if (!decorateCustomToolOverrideCandidate(tool)) {
           decorateMcpToolCandidate(tool);
@@ -2312,6 +2371,7 @@ export function registerToolDisplayOverrides(
       } catch (error) {
         logToolDisplayDebug("Tool display registration decoration failed.", error);
       }
+      originalRegisterTool.call(this, tool);
     } as ExtensionAPI["registerTool"];
 
     pi.registerTool = wrappedRegisterTool;
@@ -2333,46 +2393,10 @@ export function registerToolDisplayOverrides(
 
   installMcpRegistrationInterceptor();
 
-  const registerMcpToolOverrides = (): void => {
-    const allTools = tryGetAllTools(pi, "MCP tool override discovery failed.");
-    if (!allTools) {
-      return;
-    }
-
-    for (const candidate of allTools) {
-      if (!decorateCustomToolOverrideCandidate(candidate)) {
-        decorateMcpToolCandidate(candidate);
-      }
-    }
-  };
-
-  const mcpDiscoveryRetryTimers = new Set<ReturnType<typeof setTimeout> & { unref?: () => void }>();
-  registerCleanup(() => {
-    for (const timer of mcpDiscoveryRetryTimers) {
-      clearTimeout(timer);
-    }
-    mcpDiscoveryRetryTimers.clear();
-  });
-
-  const scheduleMcpToolOverrideDiscovery = (): void => {
-    for (const delayMs of [25, 75, 150, 300]) {
-      const timer = setTimeout(() => {
-        mcpDiscoveryRetryTimers.delete(timer);
-        registerMcpToolOverrides();
-      }, delayMs) as ReturnType<typeof setTimeout> & { unref?: () => void };
-      mcpDiscoveryRetryTimers.add(timer);
-      timer.unref?.();
-    }
-  };
-
   pi.on("session_start", async () => {
     clearWriteExecutionMeta(writeExecutionMetaByToolCallId);
-    registerMcpToolOverrides();
-    scheduleMcpToolOverrideDiscovery();
   });
   pi.on("before_agent_start", async () => {
     clearWriteExecutionMeta(writeExecutionMetaByToolCallId);
-    registerMcpToolOverrides();
-    scheduleMcpToolOverrideDiscovery();
   });
 }

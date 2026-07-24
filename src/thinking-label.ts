@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isRecord } from "./tool-metadata.js";
-import { onReloadShutdown } from "./extension-lifecycle.js";
+import { onSessionShutdownCleanup } from "./extension-lifecycle.js";
 
 interface ThemeLike {
   fg(color: string, text: string): string;
@@ -325,7 +325,7 @@ export function registerThinkingLabeling(pi: ExtensionAPI): void {
   }
   registeredThinkingApis.add(pi);
 
-  onReloadShutdown(pi, () => {
+  onSessionShutdownCleanup(pi, () => {
     registeredThinkingApis.delete(pi);
   });
 

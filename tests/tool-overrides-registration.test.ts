@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import {
 	createBashTool,
 	createEditTool,
@@ -11,8 +11,10 @@ import {
 	createLsTool,
 	createReadTool,
 	createWriteTool,
+	ExtensionRunner,
 	type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
+import { disposeAll, resetDisposed } from "../src/disposable.ts";
 import { registerToolDisplayOverrides } from "../src/tool-overrides.ts";
 import { DEFAULT_TOOL_DISPLAY_CONFIG } from "../src/types.ts";
 
@@ -27,6 +29,7 @@ interface RegisteredToolLike {
 	promptGuidelines?: string[];
 	renderCall?: (...args: unknown[]) => unknown;
 	renderResult?: (...args: unknown[]) => unknown;
+	execute?: (...args: unknown[]) => unknown;
 }
 
 interface ToolEventHandlers {
@@ -37,6 +40,17 @@ interface ToolEventHandlers {
 interface ExecutableToolLike extends RegisteredToolLike {
 	execute: (...args: unknown[]) => Promise<{ content?: Array<{ type: string; text?: string }> }>;
 }
+
+interface RunnerExtensionFixture {
+	path: string;
+	sourceInfo: Record<string, unknown>;
+	tools: RegisteredToolLike[];
+}
+
+afterEach(() => {
+	disposeAll();
+	resetDisposed();
+});
 
 async function withTempDir(name: string, run: (dir: string) => Promise<void> | void): Promise<void> {
 	const dir = mkdtempSync(join(tmpdir(), name));
@@ -92,9 +106,11 @@ function createExtensionApiStubWithoutLoadTimeToolDiscovery(): {
 	api: ExtensionAPI;
 	registeredTools: RegisteredToolLike[];
 	eventHandlers: ToolEventHandlers;
+	getAllToolsCallCount: () => number;
 } {
 	const registeredTools: RegisteredToolLike[] = [];
 	const eventHandlers: ToolEventHandlers = {};
+	let getAllToolsCallCount = 0;
 	const api = {
 		registerTool(tool: RegisteredToolLike): void {
 			registeredTools.push(tool);
@@ -103,15 +119,48 @@ function createExtensionApiStubWithoutLoadTimeToolDiscovery(): {
 			eventHandlers[event] = handler;
 		},
 		getAllTools(): unknown[] {
+			getAllToolsCallCount += 1;
 			throw new Error("Extension runtime not initialized.");
 		},
 	} as unknown as ExtensionAPI;
 
-	return { api, registeredTools, eventHandlers };
+	return {
+		api,
+		registeredTools,
+		eventHandlers,
+		getAllToolsCallCount: () => getAllToolsCallCount,
+	};
 }
 
-test("registerToolDisplayOverrides registers built-in renderers before session_start for reload history", () => {
-	const { api, registeredTools } = createExtensionApiStubWithoutLoadTimeToolDiscovery();
+function createExtensionRunner(fixtures: RunnerExtensionFixture[]): ExtensionRunner {
+	const extensions = fixtures.map((fixture) => ({
+		path: fixture.path,
+		resolvedPath: fixture.path,
+		sourceInfo: fixture.sourceInfo,
+		handlers: new Map(),
+		tools: new Map(
+			fixture.tools.map((definition) => [
+				definition.name,
+				{ definition, sourceInfo: fixture.sourceInfo },
+			]),
+		),
+		messageRenderers: new Map(),
+		commands: new Map(),
+		flags: new Map(),
+		shortcuts: new Map(),
+	}));
+
+	return new ExtensionRunner(
+		extensions as unknown as ConstructorParameters<typeof ExtensionRunner>[0],
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[1],
+		process.cwd(),
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[3],
+		{} as unknown as ConstructorParameters<typeof ExtensionRunner>[4],
+	);
+}
+
+test("registerToolDisplayOverrides registers built-ins pre-bind without calling getAllTools", () => {
+	const { api, registeredTools, getAllToolsCallCount } = createExtensionApiStubWithoutLoadTimeToolDiscovery();
 
 	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
 
@@ -119,6 +168,7 @@ test("registerToolDisplayOverrides registers built-in renderers before session_s
 		registeredTools.map((tool) => tool.name).sort(),
 		["bash", "edit", "find", "grep", "ls", "read", "write"],
 	);
+	assert.equal(getAllToolsCallCount(), 0);
 });
 
 test("registerToolDisplayOverrides copies built-in prompt metadata onto overridden tools", async () => {
@@ -215,24 +265,109 @@ test("registerToolDisplayOverrides forces edit into the default render shell so 
 	assert.equal(byName.get("edit")?.renderShell, "default");
 });
 
-test("registerToolDisplayOverrides leaves externally owned read/edit/grep tools active", async () => {
-	const { api, registeredTools, eventHandlers } = createExtensionApiStub([
-		{ name: "read", sourceInfo: { source: "local", path: "agent/extensions/example-read/src/read.ts" } },
-		{ name: "edit", sourceInfo: { source: "local", path: "agent/extensions/example-edit/src/edit.ts" } },
-		{ name: "grep", sourceInfo: { source: "local", path: "agent/extensions/example-grep/src/grep.ts" } },
+test("ExtensionRunner keeps external built-in owners regardless of extension load order", () => {
+	const { api, registeredTools, getAllToolsCallCount } = createExtensionApiStubWithoutLoadTimeToolDiscovery();
+	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+
+	const externalReadCall = (): { render: () => string[] } => ({ render: () => ["EXTERNAL READ CALL"] });
+	const externalReadResult = (): { render: () => string[] } => ({ render: () => ["EXTERNAL READ RESULT"] });
+	const externalRead: RegisteredToolLike = {
+		name: "read",
+		description: "Read files through an MCP server.",
+		parameters: {},
+		renderCall: externalReadCall,
+		renderResult: externalReadResult,
+		execute: () => "external read",
+	};
+	const externalEdit: RegisteredToolLike = {
+		name: "edit",
+		description: "External edit implementation.",
+		parameters: {},
+		execute: () => "external edit",
+	};
+	const externalGrep: RegisteredToolLike = {
+		name: "grep",
+		description: "External grep implementation.",
+		parameters: {},
+		execute: () => "external grep",
+	};
+	const externalTools = [externalRead, externalEdit, externalGrep];
+	const toolDisplayFixture: RunnerExtensionFixture = {
+		path: "<tool-display>",
+		sourceInfo: { source: "package", path: "<tool-display>" },
+		tools: registeredTools,
+	};
+	const externalFixture: RunnerExtensionFixture = {
+		path: "<external-tools>",
+		sourceInfo: { source: "local", path: "agent/extensions/external-tools.ts" },
+		tools: externalTools,
+	};
+
+	for (const toolDisplayLoadsFirst of [true, false]) {
+		const runner = createExtensionRunner(
+			toolDisplayLoadsFirst
+				? [toolDisplayFixture, externalFixture]
+				: [externalFixture, toolDisplayFixture],
+		);
+		const resolved = runner.getAllRegisteredTools();
+		const byName = new Map(resolved.map((entry) => [entry.definition.name, entry]));
+
+		assert.equal(byName.get("read")?.definition, externalRead);
+		assert.equal(byName.get("edit")?.definition, externalEdit);
+		assert.equal(byName.get("grep")?.definition, externalGrep);
+		assert.deepEqual(byName.get("read")?.sourceInfo, externalFixture.sourceInfo);
+		assert.equal(runner.getToolDefinition("read"), externalRead);
+		assert.equal(externalRead.renderCall, externalReadCall, "automatic MCP detection must not decorate built-in owners");
+		assert.equal(externalRead.renderResult, externalReadResult);
+		assert.deepEqual(
+			resolved.map((entry) => entry.definition.name),
+			toolDisplayLoadsFirst
+				? ["find", "ls", "write", "bash", "read", "edit", "grep"]
+				: ["read", "edit", "grep", "find", "ls", "write", "bash"],
+		);
+	}
+
+	assert.equal(getAllToolsCallCount(), 0);
+});
+
+test("duplicate tool-display registrations yield to a true external built-in owner", () => {
+	const first = createExtensionApiStubWithoutLoadTimeToolDiscovery();
+	const second = createExtensionApiStubWithoutLoadTimeToolDiscovery();
+	registerToolDisplayOverrides(first.api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+	registerToolDisplayOverrides(second.api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+
+	const externalRead: RegisteredToolLike = {
+		name: "read",
+		description: "External read implementation.",
+		parameters: {},
+		execute: () => "external read",
+	};
+	const runner = createExtensionRunner([
+		{
+			path: "<tool-display:first>",
+			sourceInfo: { source: "package", path: "<tool-display:first>" },
+			tools: first.registeredTools,
+		},
+		{
+			path: "<tool-display:second>",
+			sourceInfo: { source: "package", path: "<tool-display:second>" },
+			tools: second.registeredTools,
+		},
+		{
+			path: "<external-read>",
+			sourceInfo: { source: "local", path: "<external-read>" },
+			tools: [externalRead],
+		},
 	]);
 
-	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
-	await eventHandlers.before_agent_start?.();
-
-	const registeredNames = new Set(registeredTools.map((tool) => tool.name));
-	assert.equal(registeredNames.has("read"), false);
-	assert.equal(registeredNames.has("edit"), false);
-	assert.equal(registeredNames.has("grep"), false);
-	assert.equal(registeredNames.has("find"), true);
-	assert.equal(registeredNames.has("ls"), true);
-	assert.equal(registeredNames.has("bash"), true);
-	assert.equal(registeredNames.has("write"), true);
+	const resolved = runner.getAllRegisteredTools();
+	assert.equal(resolved.find((entry) => entry.definition.name === "read")?.definition, externalRead);
+	assert.equal(
+		resolved.find((entry) => entry.definition.name === "find")?.definition,
+		first.registeredTools.find((tool) => tool.name === "find"),
+		"branded duplicates alone preserve Pi's first-registration behavior",
+	);
+	assert.equal(runner.getToolDefinition("read"), externalRead);
 });
 
 test("bash override uses shellPath from Pi settings", async () => {

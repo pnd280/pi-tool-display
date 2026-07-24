@@ -273,7 +273,8 @@ test("native user message renderer inserts one blank spacer line before the box"
 
   const rendered = prototype.render(24);
 
-  assert.equal(rendered[0], "");
+  assert.equal(visibleWidth(rendered[0] ?? ""), 0);
+  assert.match(rendered[0] ?? "", /^\x1b\]133;A\x07$/);
   assert.match(rendered[1] ?? "", /^╭/);
 });
 

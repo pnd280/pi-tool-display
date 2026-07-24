@@ -9,7 +9,7 @@ import {
 } from "./user-message-box-renderer.js";
 import { unregisterUserMessageRenderPrototypePatch } from "./user-message-box-patch.js";
 import type { ToolDisplayConfig } from "./types.js";
-import { onReloadShutdown } from "./extension-lifecycle.js";
+import { onSessionShutdownCleanup } from "./extension-lifecycle.js";
 
 const registeredNativeUserMessageApis = new WeakSet<ExtensionAPI>();
 
@@ -48,7 +48,7 @@ export default function registerNativeUserMessageBox(
 
   patchUserMessageRender(getTheme, isEnabled);
 
-  onReloadShutdown(pi, () => {
+  onSessionShutdownCleanup(pi, () => {
     restoreUserMessageRender();
     activeTheme = undefined;
     registeredNativeUserMessageApis.delete(pi);

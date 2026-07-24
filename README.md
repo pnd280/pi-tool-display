@@ -137,10 +137,13 @@ Actual global path: $PI_CODING_AGENT_DIR/extensions/pi-tool-display/config.json 
 
 A starter template is included at `config/config.example.json`.
 
+When `enabled` is `false`, the extension does not register `/tool-display`; re-enable it by editing `config.json` directly and running `/reload`.
+
 ### Configuration options
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
+| `enabled` | boolean | `true` | Enable the extension; set this directly in `config.json`, then run `/reload` |
 | `debug` | boolean | `false` | Opt-in file logging for extension diagnostics; missing values are treated as `false` |
 | `registerToolOverrides` | object | all `true` | Built-in tool ownership flags |
 | `customToolOverrides` | object | `{}` | Explicit opt-in rendering rules for non-built-in extension tools |
@@ -236,6 +239,7 @@ Notes:
 
 ```json
 {
+  "enabled": true,
   "debug": false,
   "registerToolOverrides": {
     "read": true,
@@ -301,7 +305,7 @@ Thinking blocks are labeled during streaming and on final messages. Before the n
 
 ### Native user message box
 
-When enabled, user prompts render inside a bordered box using Pi's native user message component. The renderer preserves markdown content more safely and normalizes ANSI/background handling to avoid odd nested background artifacts.
+When enabled, user prompts render inside a bordered box using Pi's native user message component. The renderer preserves Pi's ordered-list markers, backslash escapes, configurable output padding, and terminal prompt-zone markers while normalizing ANSI/background handling.
 
 ## Capability detection
 
@@ -314,9 +318,9 @@ This keeps the UI aligned with the current environment while still allowing dyna
 
 ## Troubleshooting
 
-### Reload safety
+### Session and reload safety
 
-`/reload` is fully supported. On reload, the extension cleans up all tool overrides, prototype patches, timers, and event handlers through its built-in disposal registry, then re-registers everything on the next session lifecycle event. No manual cleanup is needed.
+`/reload` and session replacement are fully supported. On reload, new session, resume, fork, or quit, the outgoing extension runtime cleans up tool overrides, prototype patches, and timers through its disposal registry. A replacement runtime then registers fresh state automatically.
 
 ### Tool ownership conflicts
 
@@ -326,7 +330,7 @@ If another extension is already rendering one of the built-in tools:
 2. Run `/reload`
 3. Use `/tool-display show` to confirm the effective ownership state
 
-Built-in tool overrides (including `bash`) are registered with deferred ownership discovery — the extension discovers which tools it owns via `pi.getAllTools()` during `before_agent_start` before overriding, preventing conflicts with other extensions that also register overrides.
+Built-in tool overrides (including `bash`) register during extension load so persisted tool history can use the custom renderers. When Pi materializes live registered tools, any definition from another extension takes precedence over tool-display's built-in replacement regardless of load order. Explicit ownership flags remain the clearest way to document intentional ownership.
 
 ### Config not loading
 
@@ -338,7 +342,7 @@ If your settings are not being applied:
 
 ### MCP or custom tool rendering not appearing
 
-MCP tools are decorated via `pi.registerTool` interception, so they are captured as soon as they register regardless of lifecycle event ordering. If MCP tools still appear unstyled, check that the tool's name or parameter schema matches one of the supported MCP detection heuristics (names containing `mcp`, `server:`, `ctx_`, or parameter schemas with `mcpServer`/`serverUrl`/`server_name`).
+MCP tools are decorated on their live registered definitions rather than by mutating the read-only metadata returned from `pi.getAllTools()`. Registration and Pi's registered-tool materialization paths apply the renderer regardless of session lifecycle ordering. If an MCP tool still appears unstyled, check that its name, description, source metadata, or parameter schema matches a supported MCP detection heuristic (`mcp`, `server:`, `ctx_`, `mcpServer`, `serverUrl`, or `server_name`).
 
 For non-MCP extension tools, or MCP-like tools that do not match the heuristics, add the exact tool name under `customToolOverrides` and run `/reload`. Use `kind: "generic"` for ordinary tools and `kind: "mcp"` for MCP proxy-style arguments.
 
@@ -356,7 +360,7 @@ pi-tool-display/
 │   ├── capabilities.ts              # MCP/RTK capability detection
 │   ├── config-modal.ts              # /tool-display settings UI and command handling
 │   ├── config-store.ts              # Config load/save and normalization
-│   ├── disposable.ts                # Reload-safe cleanup registry for tool overrides, patches, and timers
+│   ├── disposable.ts                # Runtime-shutdown cleanup registry for overrides, patches, and timers
 │   ├── diff-renderer.ts             # Edit/write diff rendering engine
 │   ├── line-width-safety.ts         # Width clamping helpers for narrow panes
 │   ├── pending-diff-preview.ts      # Partial edit/write preview projection helpers
