@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { UserMessageComponent } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/user-message.js";
+import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import {
   extractUserMessageMarkdownState,
   extractUserMessageOutputPad,
@@ -257,6 +257,8 @@ test("extract returns undefined defaultTextStyle when value is not a record", ()
 });
 
 test("extract sanitizes supported Markdown options", () => {
+  const transform = (markdown: string, availableWidth: number): string =>
+    `${markdown}:${availableWidth}`;
   const extracted = extractUserMessageMarkdownState({
     children: [{
       text: "options",
@@ -264,6 +266,8 @@ test("extract sanitizes supported Markdown options", () => {
       options: {
         preserveOrderedListMarkers: true,
         preserveBackslashEscapes: false,
+        transform,
+        renderLatex: false,
         unsupported: true,
       },
     }],
@@ -272,6 +276,8 @@ test("extract sanitizes supported Markdown options", () => {
   assert.deepEqual(extracted?.options, {
     preserveOrderedListMarkers: true,
     preserveBackslashEscapes: false,
+    transform,
+    renderLatex: false,
   });
 });
 
@@ -283,6 +289,8 @@ test("extract ignores malformed Markdown option values", () => {
       options: {
         preserveOrderedListMarkers: "yes",
         preserveBackslashEscapes: 1,
+        transform: "not-a-function",
+        renderLatex: 1,
       },
     }],
   });
@@ -940,7 +948,7 @@ test("markdown line renderer creates new renderer on state change", () => {
   assert.equal(rendererCreationCount, 2);
 });
 
-test("markdown line renderer cache includes options and outputPad", () => {
+test("markdown line renderer cache includes transforms, LaTeX, and outputPad", () => {
   let rendererCreationCount = 0;
   const renderMarkdown = createUserMessageMarkdownLineRenderer((state) => {
     rendererCreationCount++;
@@ -952,27 +960,36 @@ test("markdown line renderer cache includes options and outputPad", () => {
   });
   const instance = {};
   const theme = {};
+  const transformA = (markdown: string): string => markdown;
+  const transformB = (markdown: string): string => markdown.toUpperCase();
 
-  renderMarkdown(instance, {
+  const baseState = {
     text: "same",
     theme,
-    options: { preserveOrderedListMarkers: true },
+    options: {
+      preserveOrderedListMarkers: true,
+      transform: transformA,
+      renderLatex: true,
+    },
     outputPad: 0,
+  };
+  renderMarkdown(instance, baseState, 10);
+  renderMarkdown(instance, { ...baseState, options: { ...baseState.options } }, 10);
+  renderMarkdown(instance, {
+    ...baseState,
+    options: { ...baseState.options, transform: transformB },
   }, 10);
   renderMarkdown(instance, {
-    text: "same",
-    theme,
-    options: { preserveOrderedListMarkers: false },
-    outputPad: 0,
+    ...baseState,
+    options: { ...baseState.options, transform: transformB, renderLatex: false },
   }, 10);
   renderMarkdown(instance, {
-    text: "same",
-    theme,
-    options: { preserveOrderedListMarkers: false },
+    ...baseState,
+    options: { ...baseState.options, transform: transformB, renderLatex: false },
     outputPad: 2,
   }, 10);
 
-  assert.equal(rendererCreationCount, 3);
+  assert.equal(rendererCreationCount, 4);
 });
 
 test("markdown line renderer uses separate cache per instance (WeakMap)", () => {
@@ -1037,7 +1054,7 @@ test("nativeRender builds correct box structure with all required line types", (
   assert.equal(rendered.filter((l) => l.includes("╭") || l.includes("╰")).length, 2);
 });
 
-test("Pi 0.81 UserMessageComponent preserves native Markdown state and prompt zone", () => {
+test("Pi 0.84 UserMessageComponent preserves native Markdown state and prompt zone", () => {
   const identity = (text: string): string => text;
   const markdownTheme = {
     heading: identity,
@@ -1055,10 +1072,26 @@ test("Pi 0.81 UserMessageComponent preserves native Markdown state and prompt zo
     strikethrough: identity,
     underline: identity,
   };
+  const sourceMarkdown = "3. third\n7. seventh\n\nescaped \\*asterisk\\*";
+  const transformCalls: Array<{
+    markdown: string;
+    messageType: string;
+    availableWidth: number;
+  }> = [];
   const component = new UserMessageComponent(
-    "3. third\n7. seventh\n\nescaped \\*asterisk\\*",
+    sourceMarkdown,
     markdownTheme,
     0,
+    [
+      (markdown, context) => {
+        transformCalls.push({
+          markdown,
+          messageType: context.messageType,
+          availableWidth: context.availableWidth,
+        });
+        return markdown.replace("third", "transformed");
+      },
+    ],
   );
 
   const contentBox = component.children[0] as unknown as {
@@ -1071,10 +1104,10 @@ test("Pi 0.81 UserMessageComponent preserves native Markdown state and prompt zo
 
   const extracted = extractUserMessageMarkdownState(component);
   assert.equal(extracted?.outputPad, 0);
-  assert.deepEqual(extracted?.options, {
-    preserveOrderedListMarkers: true,
-    preserveBackslashEscapes: true,
-  });
+  assert.equal(extracted?.options?.preserveOrderedListMarkers, true);
+  assert.equal(extracted?.options?.preserveBackslashEscapes, true);
+  assert.equal(typeof extracted?.options?.transform, "function");
+  assert.equal(extracted?.options?.renderLatex, undefined);
 
   patchNativeUserMessagePrototype(
     UserMessageComponent.prototype,
@@ -1085,9 +1118,14 @@ test("Pi 0.81 UserMessageComponent preserves native Markdown state and prompt zo
     line.replace(/\x1b\[[0-9;]*m/g, "")
   );
 
+  assert.deepEqual(transformCalls, [{
+    markdown: sourceMarkdown,
+    messageType: "user",
+    availableWidth: 38,
+  }]);
   assert.equal(rendered[0], "\x1b]133;A\x07");
   assert.ok(rendered.at(-1)?.startsWith("\x1b]133;B\x07\x1b]133;C\x07╰"));
-  assert.ok(rendered.some((line) => line.startsWith("│3. third")));
+  assert.ok(rendered.some((line) => line.startsWith("│3. transformed")));
   assert.ok(rendered.some((line) => line.startsWith("│7. seventh")));
   assert.ok(rendered.some((line) => line.includes("escaped \\*asterisk\\*")));
 });

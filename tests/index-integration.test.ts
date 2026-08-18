@@ -265,7 +265,7 @@ test("graceful degradation: extension throws when on is missing", () => {
 });
 
 test("lifecycle events fire in expected order during a session lifecycle", async () => {
-  // Simulate the Pi 0.81 sequence: setup → session_start → before_agent_start
+  // Simulate the current Pi sequence: setup → session_start → before_agent_start
   const { api, capturedHandlers } = createApiStub();
 
   toolDisplayExtension(api);

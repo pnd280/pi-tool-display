@@ -1,3 +1,4 @@
+import type { MarkdownOptions } from "@earendil-works/pi-tui";
 import { isRecord } from "./tool-metadata.js";
 
 interface MarkdownLike {
@@ -7,10 +8,13 @@ interface MarkdownLike {
   options?: unknown;
 }
 
-export interface UserMessageMarkdownOptions {
-  preserveOrderedListMarkers?: boolean;
-  preserveBackslashEscapes?: boolean;
-}
+export type UserMessageMarkdownOptions = Pick<
+  MarkdownOptions,
+  | "preserveOrderedListMarkers"
+  | "preserveBackslashEscapes"
+  | "transform"
+  | "renderLatex"
+>;
 
 export interface UserMessageMarkdownState {
   text: string;
@@ -44,6 +48,13 @@ function sanitizeMarkdownOptions(
   }
   if (typeof value.preserveBackslashEscapes === "boolean") {
     options.preserveBackslashEscapes = value.preserveBackslashEscapes;
+  }
+  if (typeof value.transform === "function") {
+    // This is Pi TUI's private Markdown options object; callability is the runtime-verifiable contract.
+    options.transform = value.transform as NonNullable<MarkdownOptions["transform"]>;
+  }
+  if (typeof value.renderLatex === "boolean") {
+    options.renderLatex = value.renderLatex;
   }
 
   return Object.keys(options).length > 0 ? options : undefined;

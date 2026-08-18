@@ -602,7 +602,7 @@ test("bash live partial output respects opencode collapse settings", async () =>
 	);
 });
 
-test("read errors remain visible and bounded in hidden mode with Pi 0.81 render context", async () => {
+test("read errors remain visible and bounded in hidden mode with the current Pi render context", async () => {
 	const config = buildConfig({
 		readOutputMode: "hidden",
 		previewLines: 2,

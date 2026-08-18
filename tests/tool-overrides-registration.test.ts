@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { afterEach } from "node:test";
 import {
-	createBashTool,
-	createEditTool,
-	createFindTool,
-	createGrepTool,
-	createLsTool,
-	createReadTool,
-	createWriteTool,
+	createBashToolDefinition,
+	createEditToolDefinition,
+	createFindToolDefinition,
+	createGrepToolDefinition,
+	createLsToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
 	ExtensionRunner,
 	type ExtensionAPI,
+	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { disposeAll, resetDisposed } from "../src/disposable.ts";
 import { registerToolDisplayOverrides } from "../src/tool-overrides.ts";
@@ -27,6 +28,9 @@ interface RegisteredToolLike {
 	renderShell?: "default" | "self";
 	promptSnippet?: string;
 	promptGuidelines?: string[];
+	constrainedSampling?: unknown;
+	executionMode?: unknown;
+	prepareArguments?: unknown;
 	renderCall?: (...args: unknown[]) => unknown;
 	renderResult?: (...args: unknown[]) => unknown;
 	execute?: (...args: unknown[]) => unknown;
@@ -66,6 +70,18 @@ function getTextOutput(result: { content?: Array<{ type: string; text?: string }
 		.filter((entry) => entry.type === "text")
 		.map((entry) => entry.text ?? "")
 		.join("");
+}
+
+function createExecutionContext(cwd: string): ExtensionContext {
+	// Built-in Bash only reads these fields; Pi supplies the complete context at runtime.
+	return {
+		cwd,
+		model: undefined,
+		sessionManager: {
+			getSessionId: () => "test-session",
+			getSessionFile: () => undefined,
+		},
+	} as unknown as ExtensionContext;
 }
 
 function withDefaultReadEditOwners(tools: unknown[] = []): unknown[] {
@@ -171,7 +187,7 @@ test("registerToolDisplayOverrides registers built-ins pre-bind without calling 
 	assert.equal(getAllToolsCallCount(), 0);
 });
 
-test("registerToolDisplayOverrides copies built-in prompt metadata onto overridden tools", async () => {
+test("registerToolDisplayOverrides preserves built-in definition metadata", async () => {
 	const { api, registeredTools, eventHandlers } = createExtensionApiStub();
 
 	registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
@@ -186,29 +202,52 @@ test("registerToolDisplayOverrides copies built-in prompt metadata onto overridd
 	const byName = new Map(registeredTools.map((tool) => [tool.name, tool]));
 	const cwd = process.cwd();
 	const builtInTools = {
-		read: createReadTool(cwd),
-		grep: createGrepTool(cwd),
-		find: createFindTool(cwd),
-		ls: createLsTool(cwd),
-		bash: createBashTool(cwd),
-		edit: createEditTool(cwd),
-		write: createWriteTool(cwd),
+		read: createReadToolDefinition(cwd),
+		grep: createGrepToolDefinition(cwd),
+		find: createFindToolDefinition(cwd),
+		ls: createLsToolDefinition(cwd),
+		bash: createBashToolDefinition(cwd),
+		edit: createEditToolDefinition(cwd),
+		write: createWriteToolDefinition(cwd),
 	};
 
 	for (const [name, builtInTool] of Object.entries(builtInTools)) {
 		const registeredTool = byName.get(name);
-		const builtInMetadata = builtInTool as unknown as RegisteredToolLike;
 		assert.ok(registeredTool, `expected '${name}' to be registered`);
-		assert.equal(registeredTool.promptSnippet, builtInMetadata.promptSnippet);
+		assert.equal(registeredTool.description, builtInTool.description);
+		assert.equal(registeredTool.promptSnippet, builtInTool.promptSnippet);
+		assert.deepEqual(registeredTool.promptGuidelines, builtInTool.promptGuidelines);
+		assert.deepEqual(registeredTool.constrainedSampling, builtInTool.constrainedSampling);
+		assert.equal(registeredTool.executionMode, builtInTool.executionMode);
+		assert.equal(registeredTool.prepareArguments, builtInTool.prepareArguments);
 	}
+});
 
-	assert.deepEqual(byName.get("read")?.promptGuidelines, (builtInTools.read as unknown as RegisteredToolLike).promptGuidelines);
-	assert.deepEqual(byName.get("edit")?.promptGuidelines, (builtInTools.edit as unknown as RegisteredToolLike).promptGuidelines);
-	assert.deepEqual(byName.get("write")?.promptGuidelines, (builtInTools.write as unknown as RegisteredToolLike).promptGuidelines);
-	assert.equal(byName.get("grep")?.promptGuidelines, undefined);
-	assert.equal(byName.get("find")?.promptGuidelines, undefined);
-	assert.equal(byName.get("ls")?.promptGuidelines, undefined);
-	assert.equal(byName.get("bash")?.promptGuidelines, undefined);
+test("registerToolDisplayOverrides preserves experimental constrained sampling", () => {
+	const previousExperimental = process.env.PI_EXPERIMENTAL;
+	process.env.PI_EXPERIMENTAL = "1";
+
+	try {
+		const { api, registeredTools } = createExtensionApiStub();
+		registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+
+		const byName = new Map(registeredTools.map((tool) => [tool.name, tool]));
+		for (const name of ["read", "bash", "edit", "write"] as const) {
+			assert.deepEqual(byName.get(name)?.constrainedSampling, {
+				type: "json_schema",
+				strict: "prefer",
+			});
+		}
+		for (const name of ["grep", "find", "ls"] as const) {
+			assert.equal(byName.get(name)?.constrainedSampling, undefined);
+		}
+	} finally {
+		if (previousExperimental === undefined) {
+			delete process.env.PI_EXPERIMENTAL;
+		} else {
+			process.env.PI_EXPERIMENTAL = previousExperimental;
+		}
+	}
 });
 
 test("registerToolDisplayOverrides registers built-in display renderers during extension load for pre-bind history rendering", () => {
@@ -234,13 +273,13 @@ test("registerToolDisplayOverrides clones built-in parameter schemas so Pi TUI k
 	const byName = new Map(registeredTools.map((tool) => [tool.name, tool]));
 	const cwd = process.cwd();
 	const builtInTools = {
-		read: createReadTool(cwd),
-		grep: createGrepTool(cwd),
-		find: createFindTool(cwd),
-		ls: createLsTool(cwd),
-		bash: createBashTool(cwd),
-		edit: createEditTool(cwd),
-		write: createWriteTool(cwd),
+		read: createReadToolDefinition(cwd),
+		grep: createGrepToolDefinition(cwd),
+		find: createFindToolDefinition(cwd),
+		ls: createLsToolDefinition(cwd),
+		bash: createBashToolDefinition(cwd),
+		edit: createEditToolDefinition(cwd),
+		write: createWriteToolDefinition(cwd),
 	};
 
 	for (const [name, builtInTool] of Object.entries(builtInTools)) {
@@ -388,7 +427,7 @@ test("bash override uses shellPath from Pi settings", async () => {
 			const bashTool = registeredTools.find((tool) => tool.name === "bash") as ExecutableToolLike | undefined;
 			assert.ok(bashTool, "expected bash override to be registered");
 			await assert.rejects(
-				bashTool.execute("tool-call-1", { command: "printf test" }, undefined, undefined, { cwd: process.cwd() }),
+				bashTool.execute("tool-call-1", { command: "printf test" }, undefined, undefined, createExecutionContext(process.cwd())),
 				/custom shell path not found/i,
 			);
 			assert.equal(bashTool.description.length > 0, true);
@@ -424,9 +463,54 @@ test("bash override uses shellCommandPrefix from Pi settings", async () => {
 				{ command: "printf 'command-output\\n'" },
 				undefined,
 				undefined,
-				{ cwd: process.cwd() },
+				createExecutionContext(process.cwd()),
 			);
 			assert.equal(getTextOutput(result).trim(), "prefix-output\ncommand-output");
+		} finally {
+			if (previousAgentDir === undefined) {
+				delete process.env.PI_CODING_AGENT_DIR;
+			} else {
+				process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+			}
+		}
+	});
+});
+
+test("bash override forwards Pi session context into the built-in environment", async () => {
+	await withTempDir("pi-tool-display-bash-context-", async (dir) => {
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = dir;
+
+		try {
+			const { api, registeredTools } = createExtensionApiStub();
+			registerToolDisplayOverrides(api, () => DEFAULT_TOOL_DISPLAY_CONFIG);
+
+			const bashTool = registeredTools.find((tool) => tool.name === "bash") as ExecutableToolLike | undefined;
+			assert.ok(bashTool, "expected bash override to be registered");
+			const cwd = process.cwd();
+			const context = {
+				...createExecutionContext(cwd),
+				model: { provider: "test-provider", id: "test-model" },
+				thinkingLevel: "high",
+				sessionManager: {
+					getSessionId: () => "test-session-id",
+					getSessionFile: () => "/tmp/test session.jsonl",
+				},
+			} as unknown as ExtensionContext;
+			const result = await bashTool.execute(
+				"tool-call-context",
+				{
+					command: "printf '%s' \"$PI_SESSION_ID|$PI_SESSION_FILE|$PI_PROVIDER|$PI_MODEL|$PI_REASONING_LEVEL\"",
+				},
+				undefined,
+				undefined,
+				context,
+			);
+
+			assert.equal(
+				getTextOutput(result),
+				"test-session-id|/tmp/test session.jsonl|test-provider|test-model|high",
+			);
 		} finally {
 			if (previousAgentDir === undefined) {
 				delete process.env.PI_CODING_AGENT_DIR;

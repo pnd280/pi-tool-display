@@ -4,6 +4,7 @@ import type {
   BashToolDetails,
   EditToolDetails,
   ExtensionAPI,
+  ExtensionContext,
   FindToolDetails,
   GrepToolDetails,
   LsToolDetails,
@@ -12,13 +13,13 @@ import type {
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import {
-  createBashTool,
-  createEditTool,
-  createFindTool,
-  createGrepTool,
-  createLsTool,
-  createReadTool,
-  createWriteTool,
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
   ExtensionRunner,
   formatSize,
 } from "@earendil-works/pi-coding-agent";
@@ -68,13 +69,13 @@ import {
 } from "./write-display-utils.js";
 
 interface BuiltInTools {
-  read: ReturnType<typeof createReadTool>;
-  grep: ReturnType<typeof createGrepTool>;
-  find: ReturnType<typeof createFindTool>;
-  ls: ReturnType<typeof createLsTool>;
-  bash: ReturnType<typeof createBashTool>;
-  edit: ReturnType<typeof createEditTool>;
-  write: ReturnType<typeof createWriteTool>;
+  read: ReturnType<typeof createReadToolDefinition>;
+  grep: ReturnType<typeof createGrepToolDefinition>;
+  find: ReturnType<typeof createFindToolDefinition>;
+  ls: ReturnType<typeof createLsToolDefinition>;
+  bash: ReturnType<typeof createBashToolDefinition>;
+  edit: ReturnType<typeof createEditToolDefinition>;
+  write: ReturnType<typeof createWriteToolDefinition>;
 }
 
 type ConfigGetter = () => ToolDisplayConfig;
@@ -85,9 +86,11 @@ interface RuntimeToolDefinition {
   description?: string;
   parameters?: unknown;
   prepareArguments?: unknown;
+  constrainedSampling?: ToolDefinition["constrainedSampling"];
+  executionMode?: ToolDefinition["executionMode"];
   renderCall?: (args: Record<string, unknown>, theme: RenderTheme, context?: ToolRenderContextLike) => unknown;
   renderResult?: (result: Record<string, unknown>, options: ToolRenderResultOptions, theme: RenderTheme, context?: ToolRenderContextLike) => unknown;
-  execute?: (toolCallId: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: { cwd: string }) => Promise<unknown>;
+  execute?: (toolCallId: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ExtensionContext) => Promise<unknown>;
   renderShell?: unknown;
   [key: string]: unknown;
 }
@@ -352,13 +355,13 @@ function createLazyBuiltInTools(cwd: string): BuiltInTools {
     return cache.get(name) as BuiltInTools[K];
   };
   return {
-    get read() { return get("read", () => createReadTool(cwd)); },
-    get grep() { return get("grep", () => createGrepTool(cwd)); },
-    get find() { return get("find", () => createFindTool(cwd)); },
-    get ls() { return get("ls", () => createLsTool(cwd)); },
-    get bash() { return get("bash", () => createBashTool(cwd, loadBashToolOverrideOptions())); },
-    get edit() { return get("edit", () => createEditTool(cwd)); },
-    get write() { return get("write", () => createWriteTool(cwd)); },
+    get read() { return get("read", () => createReadToolDefinition(cwd)); },
+    get grep() { return get("grep", () => createGrepToolDefinition(cwd)); },
+    get find() { return get("find", () => createFindToolDefinition(cwd)); },
+    get ls() { return get("ls", () => createLsToolDefinition(cwd)); },
+    get bash() { return get("bash", () => createBashToolDefinition(cwd, loadBashToolOverrideOptions())); },
+    get edit() { return get("edit", () => createEditToolDefinition(cwd)); },
+    get write() { return get("write", () => createWriteToolDefinition(cwd)); },
   } as BuiltInTools;
 }
 
@@ -1917,12 +1920,15 @@ export function registerToolDisplayOverrides(
       ...builtInPromptMetadata[toolName],
       parameters: clonedParameters[toolName],
       prepareArguments: getToolPrepareArguments(bootstrapTools[toolName]),
-      async execute(toolCallId: string, params: Record<string, unknown>, signal: unknown, onUpdate: unknown, ctx: { cwd: string }) {
+      constrainedSampling: bootstrapTools[toolName].constrainedSampling,
+      executionMode: bootstrapTools[toolName].executionMode,
+      async execute(toolCallId: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ExtensionContext) {
         return getBuiltInTools(ctx.cwd)[toolName].execute(
           toolCallId,
           params as never,
-          signal as never,
+          signal,
           onUpdate as never,
+          ctx,
         );
       },
     };
@@ -2012,6 +2018,8 @@ export function registerToolDisplayOverrides(
     description: bootstrapTools.edit.description,
     ...builtInPromptMetadata.edit,
     parameters: clonedParameters.edit,
+    constrainedSampling: bootstrapTools.edit.constrainedSampling,
+    executionMode: bootstrapTools.edit.executionMode,
     renderShell: "default",
     prepareArguments: getToolPrepareArguments(bootstrapTools.edit),
     async execute(toolCallId, params, signal, onUpdate, ctx) {
@@ -2020,6 +2028,7 @@ export function registerToolDisplayOverrides(
         params as never,
         signal,
         onUpdate as never,
+        ctx,
       );
     },
     renderCall(args, theme, context) {
@@ -2038,6 +2047,8 @@ export function registerToolDisplayOverrides(
     description: bootstrapTools.write.description,
     ...builtInPromptMetadata.write,
     parameters: clonedParameters.write,
+    constrainedSampling: bootstrapTools.write.constrainedSampling,
+    executionMode: bootstrapTools.write.executionMode,
     prepareArguments: getToolPrepareArguments(bootstrapTools.write),
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const previous = captureExistingWriteContent(ctx.cwd, params.path);
@@ -2051,6 +2062,7 @@ export function registerToolDisplayOverrides(
         params as never,
         signal,
         onUpdate as never,
+        ctx,
       );
     },
     renderCall(args, theme, context) {

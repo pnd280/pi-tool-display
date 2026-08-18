@@ -164,7 +164,7 @@ test("isMcpToolCandidate recognizes supported MCP metadata shapes", () => {
 	}
 });
 
-test("Pi 0.81 ToolInfo metadata from getAllTools remains untouched through lifecycle", async () => {
+test("current Pi ToolInfo metadata from getAllTools remains untouched through lifecycle", async () => {
 	const metadata = Object.freeze({
 		name: "mcp",
 		label: "Metadata MCP",

@@ -65,7 +65,7 @@ const MIN_BORDER_WIDTH = 8;
 const TITLE_TEXT = " user ";
 const DEFAULT_CONTENT_HORIZONTAL_PADDING_COLUMNS = 1;
 const USER_MESSAGE_TOP_MARGIN_LINES = 1;
-const USER_MESSAGE_PATCH_VERSION = 9;
+const USER_MESSAGE_PATCH_VERSION = 10;
 const MAX_USER_MESSAGE_MARKDOWN_TEXT_LENGTH = 100_000;
 const MAX_USER_MESSAGE_MARKDOWN_LINE_COUNT = 2_000;
 
@@ -225,7 +225,9 @@ function hasSameMarkdownOptions(
 ): boolean {
   return left === right
     || left?.preserveOrderedListMarkers === right?.preserveOrderedListMarkers
-      && left?.preserveBackslashEscapes === right?.preserveBackslashEscapes;
+      && left?.preserveBackslashEscapes === right?.preserveBackslashEscapes
+      && left?.transform === right?.transform
+      && left?.renderLatex === right?.renderLatex;
 }
 
 function hasSameMarkdownState(

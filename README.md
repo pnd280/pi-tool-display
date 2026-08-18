@@ -32,7 +32,7 @@ OpenCode-style tool rendering for the [Pi coding agent](https://github.com/mario
 - **Hashline-anchor diff gutters** that preserve `LINE#HASH` labels from anchored read/edit output when those lines are rendered in diffs
 - **Three presets**: `opencode`, `balanced`, and `verbose`
 - **Thinking labels** during streaming and final message rendering, with context sanitization to avoid leaking presentation labels back into future model turns
-- **Optional native user message box** with markdown-aware rendering and safer ANSI/background handling
+- **Optional native user message box** that preserves Pi's Markdown transforms and LaTeX rendering while adding safer ANSI/background handling
 - **Per-tool ownership toggles** so this extension can coexist with other renderer extensions
 - **Capability-aware settings** that keep MCP and RTK-specific controls aligned with the current environment
 - **Adapter API for renderer consumers** through the `pi-tool-display/tool-display-api-consumer` subpath export
@@ -305,7 +305,7 @@ Thinking blocks are labeled during streaming and on final messages. Before the n
 
 ### Native user message box
 
-When enabled, user prompts render inside a bordered box using Pi's native user message component. The renderer preserves Pi's ordered-list markers, backslash escapes, configurable output padding, and terminal prompt-zone markers while normalizing ANSI/background handling.
+When enabled, user prompts render inside a bordered box using Pi's native user message component. The renderer preserves Pi's ordered-list markers, backslash escapes, Markdown transforms, LaTeX behavior, configurable output padding, and terminal prompt-zone markers while normalizing ANSI/background handling.
 
 ## Capability detection
 
