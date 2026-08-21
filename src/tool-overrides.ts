@@ -22,6 +22,7 @@ import {
   createWriteToolDefinition,
   ExtensionRunner,
   formatSize,
+  keyHint,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { resolvePiAgentDir } from "./agent-dir.js";
@@ -411,15 +412,21 @@ function captureExistingWriteContent(
 }
 
 function formatExpandHint(theme: RenderTheme): string {
-  return theme.fg("muted", " • Ctrl+O to expand");
+  return `${theme.fg("muted", " • ")}${keyHint("app.tools.expand", "to expand")}`;
+}
+
+function formatNeutralSummary(theme: RenderTheme, message: string): string {
+  return `${theme.fg("dim", "│")} ${theme.fg("muted", message)}`;
 }
 
 function formatTruncationHint(remaining: number, expanded: boolean, theme: RenderTheme): string {
   if (remaining <= 0) {
     return "";
   }
-  const hint = expanded ? "" : " • Ctrl+O to expand";
-  return `\n${theme.fg("muted", `... (${remaining} more ${pluralize(remaining, "line")}${hint})`)}`;
+
+  const prefix = theme.fg("muted", `... (${remaining} more ${pluralize(remaining, "line")}`);
+  const hint = expanded ? "" : formatExpandHint(theme);
+  return `\n${prefix}${hint}${theme.fg("muted", ")")}`;
 }
 
 function buildPreviewText(
@@ -938,9 +945,9 @@ function formatReadSummary(
   showTruncationHints: boolean,
 ): string {
   const lineCount = lines.length;
-  let summary = theme.fg(
-    "muted",
-    `↳ loaded ${lineCount} ${pluralize(lineCount, "line")}`,
+  let summary = formatNeutralSummary(
+    theme,
+    `loaded ${lineCount} ${pluralize(lineCount, "line")}`,
   );
   summary += theme.fg(
     "warning",
@@ -958,9 +965,9 @@ function formatSearchSummary(
   pluralLabel?: string,
 ): string {
   const count = countNonEmptyLines(lines);
-  let summary = theme.fg(
-    "muted",
-    `↳ ${count} ${pluralize(count, unitLabel, pluralLabel)} returned`,
+  let summary = formatNeutralSummary(
+    theme,
+    `${count} ${pluralize(count, unitLabel, pluralLabel)} returned`,
   );
   summary += theme.fg(
     "warning",
@@ -976,9 +983,9 @@ function formatBashSummary(
   _showTruncationHints: boolean,
 ): string {
   const lineCount = lines.length;
-  return theme.fg(
-    "muted",
-    `↳ ${lineCount} ${pluralize(lineCount, "line")} returned`,
+  return formatNeutralSummary(
+    theme,
+    `${lineCount} ${pluralize(lineCount, "line")} returned`,
   );
 }
 
@@ -1249,9 +1256,9 @@ function renderMcpResult(
     }
 
     const lineCount = countNonEmptyLines(lines);
-    let summary = theme.fg(
-      "muted",
-      `↳ ${lineCount} ${pluralize(lineCount, "line")} returned`,
+    let summary = formatNeutralSummary(
+      theme,
+      `${lineCount} ${pluralize(lineCount, "line")} returned`,
     );
     summary += formatExpandHint(theme);
     if (config.showTruncationHints && truncation.truncated) {

@@ -123,7 +123,7 @@ import { decorateToolForDisplay, decorateMcpToolForDisplay } from "pi-tool-displ
 | Mode | Behavior |
 |------|----------|
 | `opencode` | Classic collapsed output using `bashCollapsedLines` limit with expansion hint |
-| `summary` | Shows only line count (e.g., "↳ 3 lines returned") — no output displayed |
+| `summary` | Shows only line count (e.g., "│ 3 lines returned") with the configured expansion hint; no output displayed |
 | `preview` | Shows actual output lines using `previewLines` limit |
 
 ## Configuration

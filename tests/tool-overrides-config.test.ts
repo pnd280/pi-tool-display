@@ -3,6 +3,9 @@ import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerToolDisplayOverrides } from "../src/tool-overrides.ts";
 import { DEFAULT_TOOL_DISPLAY_CONFIG, type ToolDisplayConfig } from "../src/types.ts";
+import { configureTestUi, stripAnsi } from "./test-ui.ts";
+
+configureTestUi();
 
 interface RenderThemeLike {
 	fg(color: string, value: string): string;
@@ -97,7 +100,7 @@ function createTheme(): RenderThemeLike {
 function normalizeRenderedText(component: RenderComponentLike): string {
 	return component
 		.render(120)
-		.map((line) => line.trimEnd())
+		.map((line) => stripAnsi(line).trimEnd())
 		.join("\n")
 		.trim();
 }
@@ -113,6 +116,7 @@ function renderToolResult(
 				isPartial?: boolean;
 				isError?: boolean;
 		  },
+	theme: RenderThemeLike = createTheme(),
 ): string {
 	assert.ok(tool?.renderResult, `expected renderResult for tool '${tool?.name ?? "unknown"}'`);
 	const payload = typeof input === "string" ? { text: input } : input;
@@ -123,7 +127,7 @@ function renderToolResult(
 				details: payload.details ?? {},
 			},
 			{ isPartial: payload.isPartial ?? false, expanded: payload.expanded ?? false },
-			createTheme(),
+			theme,
 			{ isError: payload.isError ?? false },
 		),
 	);
@@ -184,23 +188,23 @@ test("current local-style config keeps read/search/MCP output modes distinct", a
 
 	assert.equal(
 		renderToolResult(registeredTools.find((tool) => tool.name === "read"), "alpha\nbeta\n"),
-		"↳ loaded 2 lines • Ctrl+O to expand",
+		"│ loaded 2 lines • ctrl+o to expand",
 	);
 	assert.equal(
 		renderToolResult(registeredTools.find((tool) => tool.name === "grep"), "a.txt:1\nb.txt:2\n"),
-		"↳ 2 matches returned • Ctrl+O to expand",
+		"│ 2 matches returned • ctrl+o to expand",
 	);
 	assert.equal(
 		renderToolResult(registeredTools.find((tool) => tool.name === "find"), "a.txt\nb.txt\n"),
-		"↳ 2 results returned • Ctrl+O to expand",
+		"│ 2 results returned • ctrl+o to expand",
 	);
 	assert.equal(
 		renderToolResult(registeredTools.find((tool) => tool.name === "ls"), "a.txt\nb.txt\n"),
-		"↳ 2 entries returned • Ctrl+O to expand",
+		"│ 2 entries returned • ctrl+o to expand",
 	);
 	assert.equal(
 		renderToolResult(mcpTool, "one\ntwo\n"),
-		"↳ 2 lines returned • Ctrl+O to expand",
+		"│ 2 lines returned • ctrl+o to expand",
 	);
 	assert.equal(
 		renderToolResult(registeredTools.find((tool) => tool.name === "read"), {
@@ -292,8 +296,51 @@ test("read-only ownership keeps summary line counts confined to read", async () 
 	);
 	assert.equal(
 		renderToolResult(registeredTools[0], "single line\n"),
-		"↳ loaded 1 line • Ctrl+O to expand",
+		"│ loaded 1 line • ctrl+o to expand",
 	);
+});
+
+test("neutral collapsed summaries use a dim result bar", async () => {
+	const config = buildConfig({ readOutputMode: "summary" });
+	const { api, registeredTools, eventHandlers } = createExtensionApiStub();
+	const foregroundCalls: Array<{ color: string; value: string }> = [];
+	const theme: RenderThemeLike = {
+		fg(color, value) {
+			foregroundCalls.push({ color, value });
+			return value;
+		},
+		bold: (value) => value,
+	};
+
+	registerToolDisplayOverrides(api, () => config);
+	await eventHandlers.before_agent_start?.();
+
+	assert.equal(
+		renderToolResult(registeredTools.find((tool) => tool.name === "read"), "alpha\n", theme),
+		"│ loaded 1 line • ctrl+o to expand",
+	);
+	assert.deepEqual(
+		foregroundCalls.filter(({ value }) => value === "│"),
+		[{ color: "dim", value: "│" }],
+	);
+});
+
+test("collapsed summaries use the configured tool expansion key", async () => {
+	configureTestUi("ctrl+e");
+	try {
+		const config = buildConfig({ readOutputMode: "summary" });
+		const { api, registeredTools, eventHandlers } = createExtensionApiStub();
+
+		registerToolDisplayOverrides(api, () => config);
+		await eventHandlers.before_agent_start?.();
+
+		assert.equal(
+			renderToolResult(registeredTools.find((tool) => tool.name === "read"), "alpha\n"),
+			"│ loaded 1 line • ctrl+e to expand",
+		);
+	} finally {
+		configureTestUi();
+	}
 });
 
 test("showTruncationHints=false suppresses backend truncation summaries across read/search/MCP modes", async () => {
@@ -325,21 +372,21 @@ test("showTruncationHints=false suppresses backend truncation summaries across r
 			text: "alpha\n",
 			details: { truncation: { truncated: true } },
 		}),
-		"↳ loaded 1 line • Ctrl+O to expand",
+		"│ loaded 1 line • ctrl+o to expand",
 	);
 	assert.equal(
 		renderToolResult(registeredTools.find((tool) => tool.name === "grep"), {
 			text: "a.txt:1\n",
 			details: { truncation: { truncated: true } },
 		}),
-		"↳ 1 match returned • Ctrl+O to expand",
+		"│ 1 match returned • ctrl+o to expand",
 	);
 	assert.equal(
 		renderToolResult(mcpTool, {
 			text: "alpha\n",
 			details: { truncation: { truncated: true } },
 		}),
-		"↳ 1 line returned • Ctrl+O to expand",
+		"│ 1 line returned • ctrl+o to expand",
 	);
 });
 
@@ -466,7 +513,7 @@ test("bash output modes stay distinct across opencode, summary, and preview", as
 	await opencodeStub.eventHandlers.before_agent_start?.();
 	assert.equal(
 		renderToolResult(opencodeStub.registeredTools.find((tool) => tool.name === "bash"), output),
-		"alpha\n... (2 more lines • Ctrl+O to expand)",
+		"alpha\n... (2 more lines • ctrl+o to expand)",
 	);
 
 	const summaryConfig = buildConfig({
@@ -478,7 +525,7 @@ test("bash output modes stay distinct across opencode, summary, and preview", as
 	await summaryStub.eventHandlers.before_agent_start?.();
 	assert.equal(
 		renderToolResult(summaryStub.registeredTools.find((tool) => tool.name === "bash"), output),
-		"↳ 3 lines returned • Ctrl+O to expand",
+		"│ 3 lines returned • ctrl+o to expand",
 	);
 	assert.equal(
 		renderToolResult(summaryStub.registeredTools.find((tool) => tool.name === "bash"), {
@@ -498,7 +545,7 @@ test("bash output modes stay distinct across opencode, summary, and preview", as
 	await previewStub.eventHandlers.before_agent_start?.();
 	assert.equal(
 		renderToolResult(previewStub.registeredTools.find((tool) => tool.name === "bash"), output),
-		"alpha\nbeta\n... (1 more line • Ctrl+O to expand)",
+		"alpha\nbeta\n... (1 more line • ctrl+o to expand)",
 	);
 });
 
@@ -578,7 +625,7 @@ test("bash render shows live partial output once streaming begins", async () => 
 			text: "alpha\nbeta\ngamma\n",
 			isPartial: true,
 		}),
-		"alpha\nbeta\n... (1 more line • Ctrl+O to expand)",
+		"alpha\nbeta\n... (1 more line • ctrl+o to expand)",
 	);
 });
 
@@ -598,7 +645,7 @@ test("bash live partial output respects opencode collapse settings", async () =>
 			text: "alpha\nbeta\ngamma\n",
 			isPartial: true,
 		}),
-		"alpha\n... (2 more lines • Ctrl+O to expand)",
+		"alpha\n... (2 more lines • ctrl+o to expand)",
 	);
 });
 
@@ -618,7 +665,7 @@ test("read errors remain visible and bounded in hidden mode with the current Pi 
 			text: errorText,
 			isError: true,
 		}),
-		"↳ read failed\nENOENT: missing file\nrequested: absent.ts\n... (1 more line • Ctrl+O to expand)",
+		"↳ read failed\nENOENT: missing file\nrequested: absent.ts\n... (1 more line • ctrl+o to expand)",
 	);
 	assert.equal(
 		renderToolResult(readTool, {

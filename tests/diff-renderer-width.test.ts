@@ -3,6 +3,9 @@ import test from "node:test";
 import { Box, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { buildDiffSummaryText, resolveDiffPresentationMode } from "../src/diff-presentation.ts";
 import { renderEditDiffResult, renderWriteDiffResult } from "../src/diff-renderer.ts";
+import { configureTestUi } from "./test-ui.ts";
+
+configureTestUi();
 
 const diffConfig = {
 	diffViewMode: "auto" as const,
@@ -282,7 +285,7 @@ test("split diff renderer preserves full background coverage inside the default 
 	const lines = renderInsideThemedToolBox(component, 120, baseBg);
 	assertLinesFitWidth(lines, 120);
 
-	const summaryLine = lines.find((line) => line.includes("diff") && line.includes("+2"));
+	const summaryLine = lines.find((line) => line.includes("+2") && line.includes("-1"));
 	assert.ok(summaryLine, `expected split diff summary line:\n${lines.join("\n")}`);
 	assertEveryVisibleCellHasBackground(summaryLine, "split diff summary line");
 

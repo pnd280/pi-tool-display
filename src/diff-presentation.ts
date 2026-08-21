@@ -56,11 +56,9 @@ export function buildDiffSummaryText(stats: DiffSummaryStats, width: number): st
 	const fileCountText = stats.files > 1 ? ` • ${stats.files} ${pluralize(stats.files, "file")}` : "";
 	const compactFileCountText = stats.files > 1 ? ` • ${stats.files}f` : "";
 	const summaryCandidates = [
-		`↳ diff +${stats.added} -${stats.removed} • ${stats.hunks} ${pluralize(stats.hunks, "hunk")}${fileCountText}`,
-		`↳ diff +${stats.added} -${stats.removed} • ${stats.hunks}h${compactFileCountText}`,
-		`↳ diff +${stats.added} -${stats.removed}`,
+		`+${stats.added} -${stats.removed} • ${stats.hunks} ${pluralize(stats.hunks, "hunk")}${fileCountText}`,
+		`+${stats.added} -${stats.removed} • ${stats.hunks}h${compactFileCountText}`,
 		`+${stats.added} -${stats.removed}`,
-		"diff",
 		"…",
 	];
 

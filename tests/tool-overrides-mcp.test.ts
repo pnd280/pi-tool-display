@@ -6,6 +6,9 @@ import { disposeAll, resetDisposed } from "../src/disposable.ts";
 import { isMcpToolCandidate } from "../src/tool-metadata.ts";
 import { registerToolDisplayOverrides } from "../src/tool-overrides.ts";
 import { DEFAULT_TOOL_DISPLAY_CONFIG, type ToolDisplayConfig } from "../src/types.ts";
+import { configureTestUi, stripAnsi } from "./test-ui.ts";
+
+configureTestUi();
 
 interface RenderThemeLike {
 	fg(color: string, value: string): string;
@@ -61,7 +64,7 @@ function createTheme(): RenderThemeLike {
 function renderToText(component: unknown): string {
 	return (component as { render(width: number): string[] })
 		.render(120)
-		.map((line) => line.trimEnd())
+		.map((line) => stripAnsi(line).trimEnd())
 		.join("\n")
 		.trim();
 }
@@ -311,7 +314,7 @@ test("MCP live decoration overrides renderers and supplies proxy prompt metadata
 				{ isError: false },
 			),
 		),
-		"↳ 2 lines returned • Ctrl+O to expand",
+		"│ 2 lines returned • ctrl+o to expand",
 	);
 	assert.equal(mcpTool.promptSnippet, "Discover, inspect, and call MCP tools across configured servers");
 	assert.deepEqual(mcpTool.promptGuidelines, [

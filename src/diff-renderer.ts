@@ -1,5 +1,5 @@
 import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
-import { getLanguageFromPath, highlightCode, type EditToolDetails } from "@earendil-works/pi-coding-agent";
+import { getLanguageFromPath, highlightCode, keyHint, type EditToolDetails } from "@earendil-works/pi-coding-agent";
 import { ANSI_SGR_PATTERN, STYLE_RESET_PARAMS, filterSgrSequences, toSgrParams, readSgrColorSequence, isFiniteSgrParam, expandSgrReset } from "./ansi-utils.js";
 import {
 	buildCollapsedDiffHintText,
@@ -1871,7 +1871,6 @@ function renderDiffStatBar(stats: DiffStats, width: number, theme: DiffTheme): s
 
 function buildDiffSummaryBasePieces(stats: DiffStats, theme: DiffTheme): string[] {
 	return [
-		theme.fg("toolOutput", `↳ ${emphasis(theme, "diff")}`),
 		theme.fg("toolDiffAdded", `+${stats.added}`),
 		theme.fg("toolDiffRemoved", `-${stats.removed}`),
 	];
@@ -1957,6 +1956,7 @@ function applyLineLimit(
 		{
 			remainingLines: remaining,
 			hiddenHunks,
+			expandHint: keyHint("app.tools.expand", "to expand"),
 		},
 		width,
 		DIFF_WIDTH_OPS,
@@ -2161,8 +2161,11 @@ function renderWriteHeader(
 	width: number,
 	theme: DiffTheme,
 	headerLabel?: string,
-): string {
-	const actionLabel = headerLabel?.trim() || (wasOverwrite ? "overwritten" : "created");
+): string | undefined {
+	const actionLabel = headerLabel?.trim() || (wasOverwrite ? "overwritten" : undefined);
+	if (!actionLabel) {
+		return undefined;
+	}
 	return stabilizeBackgroundResets(
 		truncateToWidth(theme.fg("toolOutput", `↳ ${emphasis(theme, actionLabel)}`), width),
 	);
@@ -2459,17 +2462,18 @@ export function renderWriteDiffResult(
 				theme,
 				options.headerLabel,
 			);
+			const headerRows = header ? [header] : [];
 			if (overwriteGuard) {
 				return cache.set(safeWidth, options.expanded, mode, clampDiffLinesToWidth(
-					[header, ...renderWriteOverwriteGuardRows(overwriteGuard, safeWidth, theme)],
+					[...headerRows, ...renderWriteOverwriteGuardRows(overwriteGuard, safeWidth, theme)],
 					safeWidth,
 				));
 			}
 
 			if (mode === "summary") {
 				const summaryRows = approximateStats.lines === 0
-					? [header]
-					: [header, ...renderSingleDiffRow(buildDiffSummaryText(approximateStats, safeWidth), "toolOutput", safeWidth, theme)];
+					? headerRows
+					: [...headerRows, ...renderSingleDiffRow(buildDiffSummaryText(approximateStats, safeWidth), "toolOutput", safeWidth, theme)];
 				return cache.set(safeWidth, options.expanded, mode, clampDiffLinesToWidth(summaryRows, safeWidth));
 			}
 
@@ -2507,8 +2511,8 @@ export function renderWriteDiffResult(
 			);
 			const frame = renderDiffFrameLine(safeWidth, theme);
 			const renderedLines = mode === "unified"
-				? [header, frame, ...bodyWithLimit, frame]
-				: [header, ...bodyWithLimit];
+				? [...headerRows, frame, ...bodyWithLimit, frame]
+				: [...headerRows, ...bodyWithLimit];
 			const finalLines = clampDiffLinesToWidth(renderedLines, safeWidth);
 			return cache.set(safeWidth, options.expanded, mode, finalLines);
 		},

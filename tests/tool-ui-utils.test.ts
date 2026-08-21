@@ -378,6 +378,7 @@ test("collapsed diff hint shrinks to fit narrow panes", () => {
     {
       remainingLines: 3970,
       hiddenHunks: 1,
+      expandHint: "ctrl+o to expand",
     },
     35,
     codePointWidthOps,
@@ -385,7 +386,7 @@ test("collapsed diff hint shrinks to fit narrow panes", () => {
 
   assert.ok(codePointWidthOps.measure(hint) <= 35);
   assert.match(hint, /3970/);
-  assert.doesNotMatch(hint, /Ctrl\+O/);
+  assert.doesNotMatch(hint, /ctrl\+o/);
 });
 
 test("collapsed diff hint keeps full guidance when width allows", () => {
@@ -393,17 +394,18 @@ test("collapsed diff hint keeps full guidance when width allows", () => {
     {
       remainingLines: 12,
       hiddenHunks: 2,
+      expandHint: "ctrl+o to expand",
     },
     80,
     codePointWidthOps,
   );
 
-  assert.equal(hint, "… (12 more diff lines • 2 more hunks • Ctrl+O to expand)");
+  assert.equal(hint, "… (12 more diff lines • 2 more hunks • ctrl+o to expand)");
 });
 
 test("line width clamp never returns text wider than the requested width", () => {
   const clamped = clampRenderedLineToWidth(
-    "… (3970 more diff lines • Ctrl+O to expand)",
+    "… (3970 more diff lines • ctrl+o to expand)",
     35,
     codePointWidthOps,
   );

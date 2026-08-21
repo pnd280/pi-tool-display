@@ -11,6 +11,9 @@ import {
 	renderWriteDiffResult,
 } from "../src/diff-renderer.ts";
 import type { ToolDisplayConfig } from "../src/types.ts";
+import { configureTestUi, stripAnsi } from "./test-ui.ts";
+
+configureTestUi();
 
 // ─── Test helpers ──────────────────────────────────────────────────────────
 
@@ -178,6 +181,29 @@ test("renderEditDiffResult handles diff with no actual changes (only file header
 	const lines = renderInsideToolBox(component, 80);
 	// Should render with 0 added/0 removed
 	assert.ok(lines.length > 0);
+});
+
+test("renderEditDiffResult omits the diff support label while keeping stats and changes", () => {
+	const component = renderEditDiffResult(
+		{
+			diff: [
+				"--- a/demo.txt",
+				"+++ b/demo.txt",
+				"@@ -1 +1 @@",
+				"-old value",
+				"+new value",
+			].join("\n"),
+		},
+		{ expanded: true, filePath: "demo.txt" },
+		{ ...defaultConfig, diffViewMode: "unified" } as any,
+		passThroughTheme,
+		"",
+	);
+	const joined = stripAnsi(renderInsideToolBox(component, 80).join("\n"));
+	assert.doesNotMatch(joined, /↳|\bdiff\b/);
+	assert.match(joined, /\+1/);
+	assert.match(joined, /-1/);
+	assert.match(joined, /new value/);
 });
 
 test("renderEditDiffResult handles empty diff with fallback text", () => {
@@ -559,7 +585,7 @@ test("renderWriteDiffResult does not trigger guard for new file (not overwrite)"
 	assert.ok(lines.length > 0);
 });
 
-test("renderWriteDiffResult reports created file header", () => {
+test("renderWriteDiffResult omits the completed create label while keeping content", () => {
 	const component = renderWriteDiffResult(
 		"new content",
 		{
@@ -571,9 +597,9 @@ test("renderWriteDiffResult reports created file header", () => {
 		passThroughTheme,
 		"",
 	);
-	const lines = renderInsideToolBox(component, 80);
-	const joined = lines.join("");
-	assert.ok(joined.includes("created") || joined.includes("↳"));
+	const joined = renderInsideToolBox(component, 80).join("\n");
+	assert.doesNotMatch(joined, /created|↳/);
+	assert.match(joined, /new content/);
 });
 
 test("renderWriteDiffResult reports overwritten file header", () => {
@@ -591,7 +617,7 @@ test("renderWriteDiffResult reports overwritten file header", () => {
 	);
 	const lines = renderInsideToolBox(component, 80);
 	const joined = lines.join("");
-	assert.ok(joined.includes("overwritten") || joined.includes("↳"));
+	assert.match(joined, /overwritten/);
 });
 
 // ─── renderWriteDiffResult with undefined / null content ────────────────────
@@ -793,7 +819,7 @@ test("buildDiffSummaryText returns progressively shorter candidates for limited 
 	assert.ok(medium.length > 0);
 
 	const wide = buildDiffSummaryText(stats, 120);
-	assert.ok(wide.startsWith("↳ diff"));
+	assert.equal(wide, "+100 -50 • 5 hunks • 3 files");
 });
 
 test("buildDiffSummaryText handles zero stats", () => {
@@ -878,23 +904,6 @@ test("renderWriteDiffResult uses custom header label", () => {
 	const lines = renderInsideToolBox(component, 80);
 	const joined = lines.join("");
 	assert.ok(joined.includes("custom-label"), `Expected custom label in output: ${joined}`);
-});
-
-test("renderWriteDiffResult falls back to 'created' when no header label for new file", () => {
-	const component = renderWriteDiffResult(
-		"content",
-		{
-			expanded: true,
-			filePath: "nothdr.txt",
-			fileExistedBeforeWrite: false,
-		},
-		defaultConfig as any,
-		passThroughTheme,
-		"",
-	);
-	const lines = renderInsideToolBox(component, 80);
-	const joined = lines.join("");
-	assert.ok(joined.includes("created") || joined.includes("↳"));
 });
 
 // ─── renderEditDiffResult with summary mode at width 0 ────────────────────

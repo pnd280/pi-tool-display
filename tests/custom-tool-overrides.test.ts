@@ -6,6 +6,9 @@ import { normalizeToolDisplayConfig } from "../src/config-store.ts";
 import { disposeAll, resetDisposed } from "../src/disposable.ts";
 import { registerToolDisplayOverrides } from "../src/tool-overrides.ts";
 import { DEFAULT_TOOL_DISPLAY_CONFIG, type ToolDisplayConfig } from "../src/types.ts";
+import { configureTestUi, stripAnsi } from "./test-ui.ts";
+
+configureTestUi();
 
 interface NormalizedCustomToolOverride {
 	enabled: boolean;
@@ -149,7 +152,7 @@ function renderToText(component: unknown): string {
 	assert.equal(typeof render, "function", "expected a renderable component");
 	return (component as RenderComponentLike)
 		.render(120)
-		.map((line) => line.trimEnd())
+		.map((line) => stripAnsi(line).trimEnd())
 		.join("\n")
 		.trim();
 }
@@ -252,7 +255,7 @@ test("enabled generic custom tool override replaces existing extension renderers
 	await runLifecycle(eventHandlers);
 
 	assert.equal(renderToText(enabledTool.renderCall?.({ query: "Widget", limit: 5 }, createTheme())), "ide_find_symbol (2 args)");
-	assert.equal(renderToolResult(enabledTool, "alpha\nbeta\ngamma\n"), "↳ 3 lines returned • Ctrl+O to expand");
+	assert.equal(renderToolResult(enabledTool, "alpha\nbeta\ngamma\n"), "│ 3 lines returned • ctrl+o to expand");
 	assert.equal(renderToText(disabledTool.renderCall?.({}, createTheme())), "RAW DISABLED CALL");
 	assert.equal(renderToolResult(disabledTool, "ignored"), "RAW DISABLED RESULT");
 	assert.equal(renderToText(unlistedTool.renderCall?.({}, createTheme())), "RAW UNLISTED CALL");
@@ -278,7 +281,7 @@ test("custom tool override decorates cross-extension registered definitions befo
 
 	assert.equal(registeredTools[0]?.definition, externalTool);
 	assert.equal(renderToText(externalTool.renderCall?.({ pattern: "Widget" }, createTheme())), "external_registered_search_tool (1 arg)");
-	assert.equal(renderToolResult(externalTool, "alpha\nbeta\ngamma\n"), "↳ 3 lines returned • Ctrl+O to expand");
+	assert.equal(renderToolResult(externalTool, "alpha\nbeta\ngamma\n"), "│ 3 lines returned • ctrl+o to expand");
 });
 
 test("summary custom tool argsDisplay auto preserves original call details", async () => {
@@ -304,7 +307,7 @@ test("summary custom tool argsDisplay auto preserves original call details", asy
 	await runLifecycle(eventHandlers);
 
 	assert.equal(renderToolCall(detailTool, { pattern: "Widget", path: "src/" }), "original_detail_tool Widget in src/");
-	assert.equal(renderToolResult(detailTool, "alpha\nbeta\ngamma\n"), "↳ 3 lines returned • Ctrl+O to expand");
+	assert.equal(renderToolResult(detailTool, "alpha\nbeta\ngamma\n"), "│ 3 lines returned • ctrl+o to expand");
 });
 
 test("custom generic details arg display falls back to expanded JSON args", async () => {
@@ -459,7 +462,7 @@ test("generic custom tool preview mode supports collapsed previews, expanded pre
 
 	assert.equal(
 		renderToolResult(previewTool, "alpha\nbeta\ngamma\ndelta\n"),
-		"alpha\nbeta\n... (2 more lines • Ctrl+O to expand)",
+		"alpha\nbeta\n... (2 more lines • ctrl+o to expand)",
 	);
 	assert.equal(
 		renderToolResult(previewTool, "alpha\nbeta\ngamma\ndelta\n", { expanded: true }),

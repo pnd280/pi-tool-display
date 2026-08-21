@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Box, type Component } from "@earendil-works/pi-tui";
 import { renderEditDiffResult } from "../src/diff-renderer.ts";
+import { configureTestUi } from "./test-ui.ts";
+
+configureTestUi();
 
 function renderRawInsideToolBox(component: Component, width: number): string[] {
 	const box = new Box(1, 1);
