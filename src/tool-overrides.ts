@@ -1712,7 +1712,10 @@ function installToolDisplayApi(getConfig: ConfigGetter): ToolDisplayApi {
           renderMcpResult(result, options, getConfig(), theme);
       }
 
-      if (kind === "edit" && (overrideExisting || typeof decorated.renderShell !== "string")) {
+      if (
+        (kind === "edit" || kind === "mcp")
+        && (overrideExisting || typeof decorated.renderShell !== "string")
+      ) {
         decorated.renderShell = "default";
       }
 

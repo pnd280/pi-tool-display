@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clean up extension-owned patches, renderers, and timers for every Pi session shutdown path, including reload, new session, resume, fork, and quit.
 
 ### Fixed
+- Restored Pi's default padded tool shell when MCP display overrides replace a compact self-shell renderer.
 - Prevented normal tools such as `agent_launch` from being rendered as MCP calls when appended description metadata merely mentions the `mcp` tool.
 - Prevented colon-delimited non-MCP tool names from being misclassified and rendered as MCP calls.
 - Kept read-tool failures visible as bounded plain-text error previews even when successful read output is hidden.

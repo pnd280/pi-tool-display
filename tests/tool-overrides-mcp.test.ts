@@ -22,6 +22,7 @@ interface RuntimeTool extends Record<string, unknown> {
 	execute?: (...args: unknown[]) => unknown;
 	renderCall?: (...args: unknown[]) => unknown;
 	renderResult?: (...args: unknown[]) => unknown;
+	renderShell?: "default" | "self";
 	promptSnippet?: string;
 	promptGuidelines?: string[];
 	label?: string;
@@ -286,7 +287,7 @@ test("ExtensionRunner interception decorates live definitions using isolated sou
 	assert.equal(directTool.label, "MCP xcodebuild_list_sims");
 });
 
-test("MCP live decoration overrides renderers and supplies proxy prompt metadata", () => {
+test("MCP live decoration overrides renderers and restores the default boxed shell", () => {
 	const config = buildConfig({ mcpOutputMode: "summary" });
 	const mcpTool: RuntimeTool = {
 		name: "mcp",
@@ -296,6 +297,7 @@ test("MCP live decoration overrides renderers and supplies proxy prompt metadata
 		execute: () => "executed",
 		renderCall: () => ({ render: () => ["RAW MCP CALL"] }),
 		renderResult: () => ({ render: () => ["RAW MCP RESULT"] }),
+		renderShell: "self",
 	};
 	const { api } = createExtensionApiStub();
 	registerToolDisplayOverrides(api, () => config);
@@ -316,6 +318,7 @@ test("MCP live decoration overrides renderers and supplies proxy prompt metadata
 		),
 		"│ 2 lines returned • ctrl+o to expand",
 	);
+	assert.equal(mcpTool.renderShell, "default");
 	assert.equal(mcpTool.promptSnippet, "Discover, inspect, and call MCP tools across configured servers");
 	assert.deepEqual(mcpTool.promptGuidelines, [
 		"Use mcp for MCP discovery first: search by capability, describe one exact tool, then call it.",
