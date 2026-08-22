@@ -256,7 +256,7 @@ export function loadToolDisplayConfig(configFile = CONFIG_FILE): ConfigLoadResul
 	}
 
 	let result: ConfigLoadResult;
-	if (!existsSync(configFile)) {
+	if (fingerprint === "missing") {
 		result = { config: cloneDefaultConfig() };
 	} else {
 		try {

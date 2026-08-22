@@ -188,6 +188,40 @@ test("capability refresh uses event ctx.cwd when available", async () => {
   }
 });
 
+test("capability refresh reuses the registry scan for repeated turns in the same cwd", async () => {
+  let getAllToolsCalls = 0;
+  let getCommandsCalls = 0;
+  const { api, capturedHandlers } = createApiStub({
+    getAllTools: () => {
+      getAllToolsCalls++;
+      return [];
+    },
+    getCommands: () => {
+      getCommandsCalls++;
+      return [];
+    },
+  });
+  toolDisplayExtension(api);
+
+  const sessionHandler = capturedHandlers
+    .filter((handler) => handler.event === "session_start")
+    .at(-1)?.handler;
+  const beforeHandler = capturedHandlers
+    .filter((handler) => handler.event === "before_agent_start")
+    .at(-1)?.handler;
+  assert.ok(sessionHandler);
+  assert.ok(beforeHandler);
+
+  const ctx = { cwd: process.cwd(), ui: { notify: () => {} } };
+  await sessionHandler({}, ctx);
+  await beforeHandler({}, ctx);
+  await beforeHandler({}, ctx);
+  await beforeHandler({}, ctx);
+
+  assert.equal(getAllToolsCalls, 1);
+  assert.equal(getCommandsCalls, 1);
+});
+
 test("multiple calls to toolDisplayExtension are idempotent", () => {
   const { api, capturedTools, capturedCommands, capturedHandlers } = createApiStub();
 

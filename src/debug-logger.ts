@@ -86,11 +86,11 @@ export function createToolDisplayDebugLogger(options: ToolDisplayDebugLoggerOpti
 
     cachedDebugFingerprint = fingerprint;
     cachedDebugEnabled = false;
-    try {
-      if (!fileSystem.existsSync(configFile)) {
-        return cachedDebugEnabled;
-      }
+    if (fingerprint === "missing") {
+      return cachedDebugEnabled;
+    }
 
+    try {
       const rawConfig = JSON.parse(fileSystem.readFileSync(configFile, "utf8") as string) as unknown;
       cachedDebugEnabled = toRecord(rawConfig).debug === true;
       return cachedDebugEnabled;

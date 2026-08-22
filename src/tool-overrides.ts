@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   BashToolDetails,
@@ -322,9 +322,6 @@ function getStringSetting(value: unknown): string | undefined {
 
 function loadBashToolOverrideOptions(): BashToolOverrideOptions {
   const settingsPath = join(resolvePiAgentDir(), "settings.json");
-  if (!existsSync(settingsPath)) {
-    return {};
-  }
 
   try {
     const rawSettings = JSON.parse(readFileSync(settingsPath, "utf-8")) as PiSettingsShellConfig;
@@ -333,7 +330,9 @@ function loadBashToolOverrideOptions(): BashToolOverrideOptions {
       commandPrefix: getStringSetting(rawSettings.shellCommandPrefix),
     };
   } catch (error) {
-    logToolDisplayDebug("Failed to read Pi settings for bash tool overrides.", error);
+    if (toRecord(error).code !== "ENOENT") {
+      logToolDisplayDebug("Failed to read Pi settings for bash tool overrides.", error);
+    }
     return {};
   }
 }
@@ -1129,12 +1128,11 @@ function renderSearchResult(
     return partialResultText(theme, "running...");
   }
 
-  const lines = prepareOutputLines(extractTextOutput(result), options);
-
   if (config.searchOutputMode === "hidden") {
     return textResult("");
   }
 
+  const lines = prepareOutputLines(extractTextOutput(result), options);
   const hintCtx: PreviewHintContext = { lines, config, theme, options, details };
 
   if (config.searchOutputMode === "count") {
@@ -2204,6 +2202,8 @@ export function registerToolDisplayOverrides(
   });
 
   const decoratedCustomToolDefinitions = new WeakSet<object>();
+  let cachedCustomOverrideConfig: ToolDisplayConfig | undefined;
+  const cachedCustomOverrides = new Map<string, CustomToolOverrideConfig | undefined>();
 
   const getCustomOverrideForCandidate = (candidate: unknown): {
     toolName: string;
@@ -2214,7 +2214,19 @@ export function registerToolDisplayOverrides(
       return undefined;
     }
 
-    const override = getRuntimeCustomToolOverride(toolName, getConfig());
+    const currentConfig = getConfig();
+    if (cachedCustomOverrideConfig !== currentConfig) {
+      cachedCustomOverrideConfig = currentConfig;
+      cachedCustomOverrides.clear();
+    }
+
+    let override: CustomToolOverrideConfig | undefined;
+    if (cachedCustomOverrides.has(toolName)) {
+      override = cachedCustomOverrides.get(toolName);
+    } else {
+      override = getRuntimeCustomToolOverride(toolName, currentConfig);
+      cachedCustomOverrides.set(toolName, override);
+    }
     if (!override?.enabled) {
       return undefined;
     }
@@ -2281,11 +2293,10 @@ export function registerToolDisplayOverrides(
       return;
     }
 
-    const detectionCandidate =
-      sourceInfo === undefined
-        ? candidate
-        : { ...toRecord(candidate), sourceInfo };
-    if (!isMcpToolCandidate(detectionCandidate)) {
+    if (!candidate || typeof candidate !== "object" || decoratedMcpToolDefinitions.has(candidate)) {
+      return;
+    }
+    if (!isMcpToolCandidate(candidate, sourceInfo)) {
       return;
     }
 
@@ -2293,9 +2304,6 @@ export function registerToolDisplayOverrides(
     if (
       !toolName
       || isBuiltInToolName(toolName)
-      || !candidate
-      || typeof candidate !== "object"
-      || decoratedMcpToolDefinitions.has(candidate)
     ) {
       return;
     }

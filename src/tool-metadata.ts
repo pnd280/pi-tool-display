@@ -100,7 +100,10 @@ function hasMcpSourceInfo(value: unknown): boolean {
 	return false;
 }
 
-export function isMcpToolCandidate(tool: unknown): boolean {
+export function isMcpToolCandidate(
+	tool: unknown,
+	sourceInfo?: unknown,
+): boolean {
 	if (!tool || typeof tool !== "object") {
 		return false;
 	}
@@ -121,7 +124,7 @@ export function isMcpToolCandidate(tool: unknown): boolean {
 	) {
 		return true;
 	}
-	if (hasMcpSourceInfo(record.sourceInfo)) {
+	if (hasMcpSourceInfo(record.sourceInfo) || hasMcpSourceInfo(sourceInfo)) {
 		return true;
 	}
 	if (/^mcp[_-]/i.test(name) || /_mcp$/i.test(name)) {

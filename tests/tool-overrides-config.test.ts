@@ -229,6 +229,31 @@ test("current local-style config keeps read/search/MCP output modes distinct", a
 	);
 });
 
+test("hidden search results do not read or process the output payload", () => {
+	const config = buildConfig({ searchOutputMode: "hidden" });
+	const { api, registeredTools } = createExtensionApiStub();
+	registerToolDisplayOverrides(api, () => config);
+
+	const grepTool = registeredTools.find((tool) => tool.name === "grep");
+	assert.ok(grepTool?.renderResult);
+	let contentReads = 0;
+	const result = {
+		get content(): unknown[] {
+			contentReads++;
+			return [{ type: "text", text: `${"match\n".repeat(100_000)}tail` }];
+		},
+	};
+	const component = grepTool.renderResult(
+		result,
+		{ isPartial: false, expanded: false },
+		createTheme(),
+		{ isError: false },
+	);
+
+	assert.equal(normalizeRenderedText(component), "");
+	assert.equal(contentReads, 0);
+});
+
 test("registerToolDisplayOverrides preserves MCP prompt metadata for proxy and direct wrappers", async () => {
 	const { api, runtimeTools, eventHandlers } = createExtensionApiStub([
 		{

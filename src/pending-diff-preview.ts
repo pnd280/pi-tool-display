@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
 
@@ -79,19 +79,26 @@ function safeRealpath(path: string): string {
   }
 }
 
-function resolveWorkspaceReadPath(cwd: string, rawPath: string): { resolvedPath: string; error?: string } {
+function isMissingPathError(error: unknown): boolean {
+  return typeof error === "object"
+    && error !== null
+    && "code" in error
+    && (error as { code?: unknown }).code === "ENOENT";
+}
+
+function resolveWorkspaceReadPath(
+  cwd: string,
+  rawPath: string,
+): { resolvedPath: string; exists: boolean; error?: string } {
   const workspacePath = safeRealpath(cwd);
   const resolvedPath = resolvePreviewPath(cwd, rawPath);
 
   if (!isWithinWorkspace(workspacePath, resolvedPath)) {
     return {
       resolvedPath,
+      exists: false,
       error: "Preview unavailable because the target path is outside the current workspace.",
     };
-  }
-
-  if (!existsSync(resolvedPath)) {
-    return { resolvedPath };
   }
 
   try {
@@ -99,18 +106,24 @@ function resolveWorkspaceReadPath(cwd: string, rawPath: string): { resolvedPath:
     if (!isWithinWorkspace(workspacePath, targetPath)) {
       return {
         resolvedPath,
+        exists: false,
         error: "Preview unavailable because the target path resolves outside the current workspace.",
       };
     }
   } catch (error) {
+    if (isMissingPathError(error)) {
+      return { resolvedPath, exists: false };
+    }
+
     const message = error instanceof Error ? error.message : String(error);
     return {
       resolvedPath,
+      exists: false,
       error: `Unable to resolve '${resolvedPath}': ${message}`,
     };
   }
 
-  return { resolvedPath };
+  return { resolvedPath, exists: true };
 }
 
 export function readWorkspaceUtf8File(cwd: string, rawPath: string): FileReadResult {
@@ -119,7 +132,7 @@ export function readWorkspaceUtf8File(cwd: string, rawPath: string): FileReadRes
     return { exists: false, error: safePath.error };
   }
 
-  if (!existsSync(safePath.resolvedPath)) {
+  if (!safePath.exists) {
     return { exists: false };
   }
 
@@ -143,6 +156,10 @@ export function readWorkspaceUtf8File(cwd: string, rawPath: string): FileReadRes
       content: readFileSync(safePath.resolvedPath, "utf8"),
     };
   } catch (error) {
+    if (isMissingPathError(error)) {
+      return { exists: false };
+    }
+
     const message = error instanceof Error ? error.message : String(error);
     return {
       exists: true,

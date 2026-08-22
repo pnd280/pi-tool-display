@@ -19,6 +19,7 @@ import { registerThinkingLabeling } from "./thinking-label.ts";
 import registerNativeUserMessageBox from "./user-message-box-native.ts";
 import {
   BUILT_IN_TOOL_OVERRIDE_NAMES,
+  type ConfigLoadResult,
   type ToolDisplayConfig,
 } from "./types.ts";
 
@@ -33,8 +34,10 @@ function ownershipChanged(
   );
 }
 
-export default function toolDisplayExtension(pi: ExtensionAPI): void {
-  const initial = loadToolDisplayConfig();
+export default function toolDisplayExtension(
+  pi: ExtensionAPI,
+  initial: ConfigLoadResult = loadToolDisplayConfig(),
+): void {
   if (!initial.config.enabled) {
     return;
   }
@@ -49,18 +52,28 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
     hasMcpTooling: false,
     hasRtkOptimizer: false,
   };
+  let capabilitiesCwd: string | undefined;
+  let effectiveConfig = applyCapabilityConfigGuards(config, capabilities);
 
-  const refreshCapabilities = (ctx?: { cwd?: string }): void => {
+  const refreshCapabilities = (
+    ctx?: { cwd?: string },
+    force = false,
+  ): void => {
     const cwd = typeof ctx?.cwd === "string" && ctx.cwd.length > 0
       ? ctx.cwd
       : process.cwd();
+    if (!force && capabilitiesCwd === cwd) {
+      return;
+    }
+
     capabilities = detectToolDisplayCapabilities(pi, cwd);
+    capabilitiesCwd = cwd;
+    effectiveConfig = applyCapabilityConfigGuards(config, capabilities);
   };
 
   const getConfig = (): ToolDisplayConfig => config;
   const getCapabilities = (): ToolDisplayCapabilities => capabilities;
-  const getEffectiveConfig = (): ToolDisplayConfig =>
-    applyCapabilityConfigGuards(config, capabilities);
+  const getEffectiveConfig = (): ToolDisplayConfig => effectiveConfig;
 
   const setConfig = (
     next: ToolDisplayConfig,
@@ -69,6 +82,7 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
     const normalized = normalizeToolDisplayConfig(next);
     const requiresReload = ownershipChanged(config, normalized);
     config = normalized;
+    effectiveConfig = applyCapabilityConfigGuards(config, capabilities);
 
     const saved = saveToolDisplayConfig(normalized);
     if (!saved.success && saved.error) {
@@ -90,6 +104,7 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
   pi.registerCommand("tool-display", {
     description: "Configure tool output rendering (OpenCode-style)",
     handler: async (args, ctx) => {
+      refreshCapabilities(ctx, true);
       const { runToolDisplayCommandHandler } = await import("./config-modal.ts");
       await runToolDisplayCommandHandler(args, ctx, { getConfig, setConfig, getCapabilities });
     },

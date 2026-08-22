@@ -1,4 +1,4 @@
-import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { sliceByColumn, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { getLanguageFromPath, highlightCode, keyHint, type EditToolDetails } from "@earendil-works/pi-coding-agent";
 import { ANSI_SGR_PATTERN, STYLE_RESET_PARAMS, filterSgrSequences, toSgrParams, readSgrColorSequence, isFiniteSgrParam, expandSgrReset } from "./ansi-utils.ts";
 import {
@@ -78,6 +78,10 @@ interface DiffSpan {
 	end: number;
 }
 
+interface InlineHighlightLookup {
+	get(entry: DiffLineEntry): DiffSpan[] | undefined;
+}
+
 interface RgbColor {
 	r: number;
 	g: number;
@@ -109,6 +113,7 @@ const SPLIT_SEPARATOR = " │ ";
 const MIN_LINE_NUMBER_WIDTH = 2;
 const MIN_SPLIT_COLUMN_WIDTH = 24;
 const MAX_INLINE_DIFF_LINE_LENGTH = 700;
+const MAX_SYNTAX_HIGHLIGHT_LINE_LENGTH = 20_000;
 const ADD_ROW_BACKGROUND_MIX_RATIO = 0.12;
 const REMOVE_ROW_BACKGROUND_MIX_RATIO = 0.12;
 const ADD_INLINE_EMPHASIS_MIX_RATIO = 0.26;
@@ -223,21 +228,164 @@ function applyLineBackgroundToWrappedRows(
 	return rows.map((row) => applyBackgroundToVisualRow(row, width, rowBgAnsi, restoreBgAnsi));
 }
 
-function wrapToWidth(text: string, width: number, wordWrap: boolean): string[] {
+function stripRemainingEscapeSequences(text: string): string {
+	if (!text.includes("\x1b")) {
+		return text;
+	}
+
+	const parts: string[] = [];
+	let copiedFrom = 0;
+	let cursor = 0;
+	while (cursor < text.length) {
+		const escapeIndex = text.indexOf("\x1b", cursor);
+		if (escapeIndex === -1) {
+			break;
+		}
+		parts.push(text.slice(copiedFrom, escapeIndex));
+		let sequenceEnd = escapeIndex + 1;
+		const kind = text[sequenceEnd];
+		if (kind === "[") {
+			sequenceEnd++;
+			while (sequenceEnd < text.length) {
+				const code = text.charCodeAt(sequenceEnd++);
+				if (code >= 0x40 && code <= 0x7e) {
+					break;
+				}
+			}
+		} else if (kind === "]") {
+			sequenceEnd++;
+			while (sequenceEnd < text.length) {
+				if (text.charCodeAt(sequenceEnd) === 0x07) {
+					sequenceEnd++;
+					break;
+				}
+				if (text[sequenceEnd] === "\x1b" && text[sequenceEnd + 1] === "\\") {
+					sequenceEnd += 2;
+					break;
+				}
+				sequenceEnd++;
+			}
+		} else {
+			sequenceEnd = Math.min(text.length, escapeIndex + 2);
+		}
+		cursor = sequenceEnd;
+		copiedFrom = sequenceEnd;
+	}
+	parts.push(text.slice(copiedFrom));
+	return parts.join("");
+}
+
+function stripOversizedTerminalSequences(text: string): string {
+	return stripRemainingEscapeSequences(filterSgrSequences(text, () => []));
+}
+
+function collapseOversizedSpaceRuns(text: string, width: number): string {
+	const replacement = " ".repeat(width + 1);
+	return text.replace(/ +/g, (spaces) =>
+		spaces.length > width ? replacement : spaces,
+	);
+}
+
+function wrapToWidth(
+	text: string,
+	width: number,
+	wordWrap: boolean,
+	maxRows?: number,
+): string[] {
+	if (maxRows !== undefined && maxRows <= 0) {
+		return [];
+	}
 	if (width <= 0) {
 		return [""];
 	}
-
 	if (!wordWrap) {
 		return [fitToWidth(text, width)];
 	}
 
-	const wrapped = wrapTextWithAnsi(text, width);
-	if (wrapped.length === 0) {
-		return [fitToWidth("", width)];
+	const fitWrappedRows = (wrapped: string[]): string[] => {
+		const visibleRows = maxRows === undefined ? wrapped : wrapped.slice(0, maxRows);
+		return visibleRows.length === 0
+			? [fitToWidth("", width)]
+			: visibleRows.map((line) => fitToWidth(line, width));
+	};
+	if (maxRows === undefined) {
+		return fitWrappedRows(wrapTextWithAnsi(text, width));
 	}
 
-	return wrapped.map((line) => fitToWidth(line, width));
+	const canSliceByCodeUnit = text.length > MAX_SYNTAX_HIGHLIGHT_LINE_LENGTH;
+	const wrapSource = canSliceByCodeUnit
+		? collapseOversizedSpaceRuns(stripOversizedTerminalSequences(text), width)
+		: text;
+	let inputWidth = Math.max(width, width * (maxRows + 1));
+	while (true) {
+		const boundedInput = canSliceByCodeUnit
+			? wrapSource.slice(0, inputWidth)
+			: sliceByColumn(wrapSource, 0, inputWidth);
+		const wrapped = wrapTextWithAnsi(boundedInput, width);
+		if (boundedInput === wrapSource || wrapped.length > maxRows) {
+			return fitWrappedRows(wrapped);
+		}
+		const nextInputWidth = Math.min(Number.MAX_SAFE_INTEGER, inputWidth * 2);
+		if (nextInputWidth === inputWidth) {
+			return fitWrappedRows(wrapTextWithAnsi(wrapSource, width));
+		}
+		inputWidth = nextInputWidth;
+	}
+}
+
+function countPrintableAsciiWrappedRows(text: string, width: number): number {
+	let rows = 0;
+	let currentWidth = 0;
+	let cursor = 0;
+	while (cursor < text.length) {
+		const isWhitespace = text.charCodeAt(cursor) === 32;
+		let tokenEnd = cursor + 1;
+		while (
+			tokenEnd < text.length
+			&& (text.charCodeAt(tokenEnd) === 32) === isWhitespace
+		) {
+			tokenEnd++;
+		}
+		const tokenWidth = tokenEnd - cursor;
+		if (tokenWidth > width && !isWhitespace) {
+			if (currentWidth > 0) {
+				rows++;
+			}
+			rows += Math.floor((tokenWidth - 1) / width);
+			currentWidth = tokenWidth % width || width;
+		} else if (currentWidth > 0 && currentWidth + tokenWidth > width) {
+			rows++;
+			currentWidth = isWhitespace ? 0 : tokenWidth;
+		} else {
+			currentWidth += tokenWidth;
+		}
+		cursor = tokenEnd;
+	}
+	return Math.max(1, rows + (currentWidth > 0 ? 1 : 0));
+}
+
+function countWrappedRows(text: string, width: number, wordWrap: boolean): number {
+	if (width <= 0 || !wordWrap) {
+		return 1;
+	}
+	if (text.includes("\x1b[")) {
+		return text.length > MAX_SYNTAX_HIGHLIGHT_LINE_LENGTH
+			? Number.POSITIVE_INFINITY
+			: Math.max(1, wrapTextWithAnsi(text, width).length);
+	}
+	if (/^[\x20-\x7e]*$/.test(text)) {
+		return text.length <= width
+			? 1
+			: countPrintableAsciiWrappedRows(text, width);
+	}
+	if (text.length > MAX_SYNTAX_HIGHLIGHT_LINE_LENGTH) {
+		return Number.POSITIVE_INFINITY;
+	}
+	const textWidth = visibleWidth(text);
+	if (textWidth <= width) {
+		return 1;
+	}
+	return Math.max(1, wrapTextWithAnsi(text, width).length);
 }
 
 function resolveLanguageFromPath(rawPath: string | undefined): string | undefined {
@@ -257,13 +405,18 @@ function resolveLanguageFromPath(rawPath: string | undefined): string | undefine
 
 function createCodeLineHighlighter(language: string | undefined): CodeLineHighlighter {
 	if (!language) {
-		return (line) => sanitizeAnsiForThemedOutput(line);
+		return (line) => line.length > MAX_SYNTAX_HIGHLIGHT_LINE_LENGTH
+			? filterSgrSequences(line, () => [])
+			: sanitizeAnsiForThemedOutput(line);
 	}
 
 	const cache = new Map<string, string>();
 	return (line) => {
 		if (!line) {
 			return line;
+		}
+		if (line.length > MAX_SYNTAX_HIGHLIGHT_LINE_LENGTH) {
+			return filterSgrSequences(line, () => []);
 		}
 		const cached = cache.get(line);
 		if (cached !== undefined) {
@@ -678,10 +831,16 @@ function formatLineNumberLabel(
 	return formatLineNumber(value, fallback, width);
 }
 
-function formatMetaEntryRows(entry: DiffMetaEntry, width: number, theme: DiffTheme, wordWrap: boolean): RenderedRow[] {
+function formatMetaEntryRows(
+	entry: DiffMetaEntry,
+	width: number,
+	theme: DiffTheme,
+	wordWrap: boolean,
+	maxRows?: number,
+): RenderedRow[] {
 	const normalized = sanitizeAnsiForThemedOutput(normalizeCodeWhitespace(entry.raw));
 	const lines = wordWrap
-		? wrapToWidth(normalized, width, true)
+		? wrapToWidth(normalized, width, true, maxRows)
 		: [truncateToWidth(normalized, width)];
 
 	const mapColor = (line: string): string => {
@@ -969,29 +1128,53 @@ function getCompactLineRenderContent(entry: DiffLineEntry, showHashlineAnchors: 
 		: entry.content;
 }
 
-function buildInlineHighlightMap(rows: SplitDiffRow[]): WeakMap<DiffLineEntry, DiffSpan[]> {
+function createInlineHighlightLookup(rows: SplitDiffRow[]): InlineHighlightLookup {
+	const pairs = new WeakMap<DiffLineEntry, { left: DiffLineEntry; right: DiffLineEntry }>();
 	const highlights = new WeakMap<DiffLineEntry, DiffSpan[]>();
+	const processed = new WeakSet<DiffLineEntry>();
 
 	for (const row of rows) {
-		if (!row.left || !row.right) {
-			continue;
-		}
-		if (row.left.lineKind !== "remove" || row.right.lineKind !== "add") {
+		if (
+			!row.left
+			|| !row.right
+			|| row.left.lineKind !== "remove"
+			|| row.right.lineKind !== "add"
+		) {
 			continue;
 		}
 
-		const leftText = normalizeCodeWhitespace(row.left.content);
-		const rightText = normalizeCodeWhitespace(row.right.content);
-		const inline = computeInlineDiffSpans(leftText, rightText);
-		if (inline.left.length > 0) {
-			highlights.set(row.left, inline.left);
-		}
-		if (inline.right.length > 0) {
-			highlights.set(row.right, inline.right);
-		}
+		const pair = { left: row.left, right: row.right };
+		pairs.set(row.left, pair);
+		pairs.set(row.right, pair);
 	}
 
-	return highlights;
+	return {
+		get(entry): DiffSpan[] | undefined {
+			if (processed.has(entry)) {
+				return highlights.get(entry);
+			}
+
+			const pair = pairs.get(entry);
+			if (!pair) {
+				processed.add(entry);
+				return undefined;
+			}
+
+			const inline = computeInlineDiffSpans(
+				normalizeCodeWhitespace(pair.left.content),
+				normalizeCodeWhitespace(pair.right.content),
+			);
+			processed.add(pair.left);
+			processed.add(pair.right);
+			if (inline.left.length > 0) {
+				highlights.set(pair.left, inline.left);
+			}
+			if (inline.right.length > 0) {
+				highlights.set(pair.right, inline.right);
+			}
+			return highlights.get(entry);
+		},
+	};
 }
 
 function ansi256ToRgb(code: number): RgbColor {
@@ -1520,7 +1703,10 @@ function buildLineCellParams(
 	return { kind, code, width, rowBg, restoreBgAnsi, theme, wordWrap, indicatorMode };
 }
 
-function renderCompactLineCell({ kind, code, width, rowBg, restoreBgAnsi, theme, wordWrap, indicatorMode }: LineCellRenderParams): string[] {
+function renderCompactLineCell(
+	{ kind, code, width, rowBg, restoreBgAnsi, theme, wordWrap, indicatorMode }: LineCellRenderParams,
+	maxRows?: number,
+): string[] {
 	if (width <= 0) {
 		return [""];
 	}
@@ -1529,7 +1715,7 @@ function renderCompactLineCell({ kind, code, width, rowBg, restoreBgAnsi, theme,
 	const continuationPrefix = renderCompactLinePrefix(kind, theme, undefined, indicatorMode, true);
 	const prefixPlainWidth = 2;
 	const codeWidth = Math.max(0, width - prefixPlainWidth);
-	const wrappedCodeLines = wrapToWidth(code, codeWidth, wordWrap);
+	const wrappedCodeLines = wrapToWidth(code, codeWidth, wordWrap, maxRows);
 	return renderWrappedRowsWithOptionalBackground(
 		wrappedCodeLines,
 		(index, line) => `${index === 0 ? prefix : continuationPrefix}${line}`,
@@ -1543,6 +1729,7 @@ function renderLineCell(
 	{ kind, code, width, rowBg, restoreBgAnsi, theme, wordWrap, indicatorMode }: LineCellRenderParams,
 	lineNumber: string,
 	hashlineGutter = false,
+	maxRows?: number,
 ): string[] {
 	if (width <= 0) {
 		return [""];
@@ -1554,7 +1741,7 @@ function renderLineCell(
 	const divider = renderCodeDivider(theme, undefined, indicatorMode, hashlineGutter);
 	const firstContentPrefix = hashlineGutter ? "" : renderLineContentIndicatorPrefix(kind, theme, undefined, indicatorMode);
 	const continuationContentPrefix = hashlineGutter ? "" : renderLineContentIndicatorPrefix(kind, theme, undefined, indicatorMode, true);
-	const wrappedCodeLines = wrapToWidth(code, codeWidth, wordWrap);
+	const wrappedCodeLines = wrapToWidth(code, codeWidth, wordWrap, maxRows);
 	return renderWrappedRowsWithOptionalBackground(
 		wrappedCodeLines,
 		(index, line) => {
@@ -1571,7 +1758,7 @@ function renderLineCell(
 function highlightDiffLine(
 	codeText: string,
 	entry: DiffLineEntry,
-	inlineHighlights: WeakMap<DiffLineEntry, DiffSpan[]>,
+	inlineHighlights: InlineHighlightLookup,
 	palette: DiffPalette,
 	highlightLine: CodeLineHighlighter,
 	containerBgAnsi: string | undefined,
@@ -1584,19 +1771,43 @@ function highlightDiffLine(
 	return { highlighted, rowBg };
 }
 
-function pushDiffLineRows(rows: RenderedRow[], lines: string[], entry: DiffLineEntry): void {
-	rows.push(
-		...lines.map((text) => ({
+function appendRenderedRows(
+	rows: RenderedRow[],
+	newRows: RenderedRow[],
+	maxRows: number | undefined,
+): boolean {
+	if (maxRows === undefined) {
+		rows.push(...newRows);
+		return false;
+	}
+
+	const available = Math.max(0, maxRows - rows.length);
+	if (available > 0) {
+		rows.push(...newRows.slice(0, available));
+	}
+	return rows.length >= maxRows;
+}
+
+function pushDiffLineRows(
+	rows: RenderedRow[],
+	lines: string[],
+	entry: DiffLineEntry,
+	maxRows: number | undefined,
+): boolean {
+	return appendRenderedRows(
+		rows,
+		lines.map((text) => ({
 			text,
 			hunkIndex: entry.hunkIndex || null,
 		})),
+		maxRows,
 	);
 }
 
 interface DiffRenderContext {
 	width: number;
 	theme: DiffTheme;
-	inlineHighlights: WeakMap<DiffLineEntry, DiffSpan[]>;
+	inlineHighlights: InlineHighlightLookup;
 	palette: DiffPalette;
 	highlightLine: CodeLineHighlighter;
 	containerBgAnsi: string | undefined;
@@ -1608,16 +1819,27 @@ interface DiffRenderContext {
 function processDiffEntries(
 	entries: ParsedDiffEntry[],
 	ctx: DiffRenderContext,
-	processLine: (entry: DiffLineEntry) => string[],
+	processLine: (entry: DiffLineEntry, maxRows?: number) => string[],
+	maxRows?: number,
 ): RenderedRow[] {
 	const { width, theme, wordWrap } = ctx;
 	const rows: RenderedRow[] = [];
 	for (const entry of entries) {
+		const remainingRows = maxRows === undefined
+			? undefined
+			: Math.max(0, maxRows - rows.length);
+		if (remainingRows === 0) {
+			break;
+		}
 		if (entry.kind !== "line") {
-			rows.push(...formatMetaEntryRows(entry, width, theme, wordWrap));
+			if (appendRenderedRows(rows, formatMetaEntryRows(entry, width, theme, wordWrap, remainingRows), maxRows)) {
+				break;
+			}
 			continue;
 		}
-		pushDiffLineRows(rows, processLine(entry), entry);
+		if (pushDiffLineRows(rows, processLine(entry, remainingRows), entry, maxRows)) {
+			break;
+		}
 	}
 	return rows;
 }
@@ -1626,8 +1848,9 @@ function renderUnified(
 	entries: ParsedDiffEntry[],
 	ctx: DiffRenderContext,
 	lineNumberWidth: number,
+	maxRows?: number,
 ): RenderedRow[] {
-	return processDiffEntries(entries, ctx, (entry) => {
+	return processDiffEntries(entries, ctx, (entry, remainingRows) => {
 		const lineNumber = entry.lineKind === "add"
 			? formatLineNumberLabel(entry, entry.newLineNumber, entry.fallbackLineNumber, lineNumberWidth, ctx.showHashlineAnchors)
 			: formatLineNumberLabel(entry, entry.oldLineNumber, entry.fallbackLineNumber, lineNumberWidth, ctx.showHashlineAnchors);
@@ -1637,14 +1860,16 @@ function renderUnified(
 			buildLineCellParams(entry.lineKind, highlighted, ctx.width, rowBg, ctx.containerBgAnsi, ctx.theme, ctx.wordWrap, ctx.indicatorMode),
 			lineNumber,
 			usesHashlineGutter(ctx.showHashlineAnchors),
+			remainingRows,
 		);
-	});
+	}, maxRows);
 }
 
 function toUnifiedFallbackRows(
 	rows: SplitDiffRow[],
 	ctx: DiffRenderContext,
 	lineNumberWidth: number,
+	maxRows?: number,
 ): RenderedRow[] {
 	const flattened: ParsedDiffEntry[] = [];
 	for (const row of rows) {
@@ -1659,18 +1884,22 @@ function toUnifiedFallbackRows(
 			flattened.push(row.right);
 		}
 	}
-	return renderUnified(flattened, ctx, lineNumberWidth);
+	return renderUnified(flattened, ctx, lineNumberWidth, maxRows);
 }
 
 function renderCompact(
 	entries: ParsedDiffEntry[],
 	ctx: DiffRenderContext,
+	maxRows?: number,
 ): RenderedRow[] {
-	return processDiffEntries(entries, ctx, (entry) => {
+	return processDiffEntries(entries, ctx, (entry, remainingRows) => {
 		const codeText = normalizeCodeWhitespace(getCompactLineRenderContent(entry, ctx.showHashlineAnchors));
 		const { highlighted, rowBg } = highlightDiffLine(codeText, entry, ctx.inlineHighlights, ctx.palette, ctx.highlightLine, ctx.containerBgAnsi);
-		return renderCompactLineCell(buildLineCellParams(entry.lineKind, highlighted, ctx.width, rowBg, ctx.containerBgAnsi, ctx.theme, ctx.wordWrap, ctx.indicatorMode));
-	});
+		return renderCompactLineCell(
+			buildLineCellParams(entry.lineKind, highlighted, ctx.width, rowBg, ctx.containerBgAnsi, ctx.theme, ctx.wordWrap, ctx.indicatorMode),
+			remainingRows,
+		);
+	}, maxRows);
 }
 
 function renderSplitBlankCell(
@@ -1693,13 +1922,14 @@ function renderSplitCell(
 	columnWidth: number,
 	lineNumberWidth: number,
 	theme: DiffTheme,
-	inlineHighlights: WeakMap<DiffLineEntry, DiffSpan[]>,
+	inlineHighlights: InlineHighlightLookup,
 	palette: DiffPalette,
 	highlightLine: CodeLineHighlighter,
 	containerBgAnsi: string | undefined,
 	wordWrap: boolean,
 	indicatorMode: DiffIndicatorMode,
 	showHashlineAnchors: boolean,
+	maxRows?: number,
 ): string[] {
 	const hashlineGutter = usesHashlineGutter(showHashlineAnchors);
 	if (!line) {
@@ -1713,6 +1943,7 @@ function renderSplitCell(
 		buildLineCellParams(line.lineKind, highlighted, columnWidth, rowBg, containerBgAnsi, theme, wordWrap, indicatorMode),
 		lineNumber,
 		hashlineGutter,
+		maxRows,
 	);
 }
 
@@ -1779,10 +2010,11 @@ function renderSplit(
 	rows: SplitDiffRow[],
 	ctx: DiffRenderContext,
 	lineNumberWidth: number,
+	maxRows?: number,
 ): RenderedRow[] {
 	const { width, theme, inlineHighlights, palette, highlightLine, containerBgAnsi, wordWrap, indicatorMode, showHashlineAnchors } = ctx;
 	if (!canRenderSplitLayout(width)) {
-		return toUnifiedFallbackRows(rows, ctx, lineNumberWidth);
+		return toUnifiedFallbackRows(rows, ctx, lineNumberWidth, maxRows);
 	}
 
 	const separatorWidth = visibleWidth(SPLIT_SEPARATOR);
@@ -1793,21 +2025,32 @@ function renderSplit(
 	const separator = renderSplitDivider(theme, containerBgAnsi);
 	const topSeparator = renderSplitDivider(theme, containerBgAnsi, "─┬─");
 	const output: RenderedRow[] = [];
-	output.push({
+	if (appendRenderedRows(output, [{
 		text: `${renderSplitTopBorderCell(leftWidth, splitLineNumberWidth, theme, indicatorMode, hashlineGutter)}${topSeparator}${renderSplitTopBorderCell(rightWidth, splitLineNumberWidth, theme, indicatorMode, hashlineGutter)}`,
 		hunkIndex: null,
-	});
-	output.push({
+	}], maxRows)) {
+		return output;
+	}
+	if (appendRenderedRows(output, [{
 		text: `${renderSplitHeaderCell("old", leftWidth, splitLineNumberWidth, theme, indicatorMode, hashlineGutter)}${separator}${renderSplitHeaderCell("new", rightWidth, splitLineNumberWidth, theme, indicatorMode, hashlineGutter)}`,
 		hunkIndex: null,
-	});
+	}], maxRows)) {
+		return output;
+	}
 
 	for (const row of rows) {
+		const remainingRows = maxRows === undefined
+			? undefined
+			: Math.max(0, maxRows - output.length);
+		if (remainingRows === 0) {
+			break;
+		}
 		if (row.meta) {
-			output.push(...formatMetaEntryRows(row.meta, width, theme, wordWrap));
+			if (appendRenderedRows(output, formatMetaEntryRows(row.meta, width, theme, wordWrap, remainingRows), maxRows)) {
+				break;
+			}
 			continue;
 		}
-
 		const leftCells = renderSplitCell(
 			row.left,
 			"left",
@@ -1821,6 +2064,7 @@ function renderSplit(
 			wordWrap,
 			indicatorMode,
 			showHashlineAnchors,
+			remainingRows,
 		);
 		const rightCells = renderSplitCell(
 			row.right,
@@ -1835,17 +2079,184 @@ function renderSplit(
 			wordWrap,
 			indicatorMode,
 			showHashlineAnchors,
+			remainingRows,
 		);
 
 		const rowCount = Math.max(leftCells.length, rightCells.length);
 		for (let index = 0; index < rowCount; index++) {
 			const leftCell = leftCells[index] ?? renderSplitBlankCell(leftWidth, splitLineNumberWidth, theme, indicatorMode, hashlineGutter);
 			const rightCell = rightCells[index] ?? renderSplitBlankCell(rightWidth, splitLineNumberWidth, theme, indicatorMode, hashlineGutter);
-			output.push({ text: `${leftCell}${separator}${rightCell}`, hunkIndex: row.hunkIndex });
+			if (appendRenderedRows(
+				output,
+				[{ text: `${leftCell}${separator}${rightCell}`, hunkIndex: row.hunkIndex }],
+				maxRows,
+			)) {
+				break;
+			}
+		}
+		if (maxRows !== undefined && output.length >= maxRows) {
+			break;
 		}
 	}
 
 	return output;
+}
+
+function countMetaEntryRows(
+	entry: DiffMetaEntry,
+	ctx: DiffRenderContext,
+): number {
+	const normalized = sanitizeAnsiForThemedOutput(normalizeCodeWhitespace(entry.raw));
+	return countWrappedRows(normalized, ctx.width, ctx.wordWrap);
+}
+
+function countUnifiedLineRows(
+	entry: DiffLineEntry,
+	ctx: DiffRenderContext,
+	lineNumberWidth: number,
+): number {
+	const lineNumber = entry.lineKind === "add"
+		? formatLineNumberLabel(entry, entry.newLineNumber, entry.fallbackLineNumber, lineNumberWidth, ctx.showHashlineAnchors)
+		: formatLineNumberLabel(entry, entry.oldLineNumber, entry.fallbackLineNumber, lineNumberWidth, ctx.showHashlineAnchors);
+	const codeWidth = computeLineCellCodeWidth(
+		ctx.width,
+		lineNumber.length,
+		ctx.indicatorMode,
+		usesHashlineGutter(ctx.showHashlineAnchors),
+	);
+	return countWrappedRows(
+		normalizeCodeWhitespace(entry.content),
+		codeWidth,
+		ctx.wordWrap,
+	);
+}
+
+function countUnifiedRows(
+	entries: ParsedDiffEntry[],
+	ctx: DiffRenderContext,
+	lineNumberWidth: number,
+): number {
+	let count = 0;
+	for (const entry of entries) {
+		count += entry.kind === "line"
+			? countUnifiedLineRows(entry, ctx, lineNumberWidth)
+			: countMetaEntryRows(entry, ctx);
+	}
+	return count;
+}
+
+function countUnifiedFallbackRows(
+	rows: SplitDiffRow[],
+	ctx: DiffRenderContext,
+	lineNumberWidth: number,
+): number {
+	let count = 0;
+	for (const row of rows) {
+		if (row.meta) {
+			count += countMetaEntryRows(row.meta, ctx);
+			continue;
+		}
+		if (row.left) {
+			count += countUnifiedLineRows(row.left, ctx, lineNumberWidth);
+		}
+		if (row.right && row.right !== row.left) {
+			count += countUnifiedLineRows(row.right, ctx, lineNumberWidth);
+		}
+	}
+	return count;
+}
+
+function countCompactRows(
+	entries: ParsedDiffEntry[],
+	ctx: DiffRenderContext,
+): number {
+	const codeWidth = Math.max(0, ctx.width - 2);
+	let count = 0;
+	for (const entry of entries) {
+		if (entry.kind !== "line") {
+			count += countMetaEntryRows(entry, ctx);
+			continue;
+		}
+		count += countWrappedRows(
+			normalizeCodeWhitespace(getCompactLineRenderContent(entry, ctx.showHashlineAnchors)),
+			codeWidth,
+			ctx.wordWrap,
+		);
+	}
+	return count;
+}
+
+function countSplitLineRows(
+	line: DiffLineEntry | undefined,
+	side: "left" | "right",
+	columnWidth: number,
+	lineNumberWidth: number,
+	ctx: DiffRenderContext,
+): number {
+	if (!line) {
+		return 1;
+	}
+	const lineNumber = formatLineNumberLabel(
+		line,
+		getCellLineNumber(line, side),
+		line.fallbackLineNumber,
+		lineNumberWidth,
+		ctx.showHashlineAnchors,
+	);
+	const codeWidth = computeLineCellCodeWidth(
+		columnWidth,
+		lineNumber.length,
+		ctx.indicatorMode,
+		usesHashlineGutter(ctx.showHashlineAnchors),
+	);
+	return countWrappedRows(
+		normalizeCodeWhitespace(line.content),
+		codeWidth,
+		ctx.wordWrap,
+	);
+}
+
+function countSplitRows(
+	rows: SplitDiffRow[],
+	ctx: DiffRenderContext,
+	lineNumberWidth: number,
+): number {
+	if (!canRenderSplitLayout(ctx.width)) {
+		return countUnifiedFallbackRows(rows, ctx, lineNumberWidth);
+	}
+
+	const separatorWidth = visibleWidth(SPLIT_SEPARATOR);
+	const leftWidth = Math.max(MIN_SPLIT_COLUMN_WIDTH, Math.floor((ctx.width - separatorWidth) / 2));
+	const rightWidth = Math.max(MIN_SPLIT_COLUMN_WIDTH, ctx.width - separatorWidth - leftWidth);
+	const splitLineNumberWidth = Math.max(3, lineNumberWidth);
+	let count = 2;
+	for (const row of rows) {
+		if (row.meta) {
+			count += countMetaEntryRows(row.meta, ctx);
+			continue;
+		}
+		count += Math.max(
+			countSplitLineRows(row.left, "left", leftWidth, splitLineNumberWidth, ctx),
+			countSplitLineRows(row.right, "right", rightWidth, splitLineNumberWidth, ctx),
+		);
+	}
+	return count;
+}
+
+function countDiffBodyRows(
+	mode: Exclude<DiffPresentationMode, "summary">,
+	entries: ParsedDiffEntry[],
+	splitRows: SplitDiffRow[],
+	ctx: DiffRenderContext,
+	lineNumberWidth: number,
+): number {
+	if (mode === "split") {
+		return countSplitRows(splitRows, ctx, lineNumberWidth);
+	}
+	if (mode === "compact") {
+		return countCompactRows(entries, ctx);
+	}
+	return countUnifiedRows(entries, ctx, lineNumberWidth);
 }
 
 function renderDiffStatBar(stats: DiffStats, width: number, theme: DiffTheme): string | null {
@@ -1924,6 +2335,51 @@ function renderDiffSpacerLine(width: number): string {
 	return safeWidth > 0 ? " ".repeat(safeWidth) : "";
 }
 
+function resolveDiffBodyLineLimit(
+	expanded: boolean,
+	maxCollapsedLines: number,
+	maxExpandedLines: number,
+): number {
+	const expandedLimit = Number.isFinite(maxExpandedLines)
+		? maxExpandedLines
+		: DEFAULT_TOOL_DISPLAY_CONFIG.expandedPreviewMaxLines;
+	const collapsedLimit = Number.isFinite(maxCollapsedLines)
+		? maxCollapsedLines
+		: DEFAULT_TOOL_DISPLAY_CONFIG.diffCollapsedLines;
+	return expanded ? Math.max(0, expandedLimit) : Math.max(1, collapsedLimit);
+}
+
+function resolveDiffBodyRenderLimit(
+	expanded: boolean,
+	maxCollapsedLines: number,
+	maxExpandedLines: number,
+): number | undefined {
+	const lineLimit = resolveDiffBodyLineLimit(
+		expanded,
+		maxCollapsedLines,
+		maxExpandedLines,
+	);
+	return lineLimit === 0 ? undefined : lineLimit + 1;
+}
+
+function buildUnknownDiffRemainderHint(
+	width: number,
+	hiddenHunks: number,
+): string {
+	const expandHint = keyHint("app.tools.expand", "to expand");
+	const hiddenHunksText = hiddenHunks > 0
+		? `${hiddenHunks} more ${pluralize(hiddenHunks, "hunk")}`
+		: undefined;
+	const candidates = [
+		`… (${["more diff content", hiddenHunksText, expandHint].filter(Boolean).join(" • ")})`,
+		`… (${["more diff content", hiddenHunksText].filter(Boolean).join(" • ")})`,
+		"… (more diff content)",
+		"…",
+	];
+	return candidates.find((candidate) => visibleWidth(candidate) <= width)
+		?? truncateToWidth("…", width, "");
+}
+
 function applyLineLimit(
 	rows: RenderedRow[],
 	width: number,
@@ -1932,35 +2388,43 @@ function applyLineLimit(
 	maxExpandedLines: number,
 	totalHunks: number,
 	theme: DiffTheme,
+	totalRowCount = rows.length,
 ): string[] {
-	const expandedLimit = Number.isFinite(maxExpandedLines)
-		? maxExpandedLines
-		: DEFAULT_TOOL_DISPLAY_CONFIG.expandedPreviewMaxLines;
-	const collapsedLimit = Number.isFinite(maxCollapsedLines)
-		? maxCollapsedLines
-		: DEFAULT_TOOL_DISPLAY_CONFIG.diffCollapsedLines;
-	const limit = expanded ? Math.max(0, expandedLimit) : Math.max(1, collapsedLimit);
-	if (limit === 0 || rows.length <= limit) {
+	const limit = resolveDiffBodyLineLimit(
+		expanded,
+		maxCollapsedLines,
+		maxExpandedLines,
+	);
+	const hasExactTotalRowCount = Number.isFinite(totalRowCount);
+	const effectiveTotalRowCount = hasExactTotalRowCount
+		? Math.max(rows.length, totalRowCount)
+		: rows.length;
+	if (
+		limit === 0
+		|| (hasExactTotalRowCount ? effectiveTotalRowCount <= limit : rows.length <= limit)
+	) {
 		return rows.map((row) => clampDiffLineToWidth(row.text, width));
 	}
 
 	const shown = rows.slice(0, limit);
-	const remaining = rows.length - shown.length;
+	const remaining = effectiveTotalRowCount - shown.length;
 	const visibleHunks = new Set(
 		shown
 			.map((row) => row.hunkIndex)
 			.filter((hunkIndex): hunkIndex is number => typeof hunkIndex === "number" && hunkIndex > 0),
 	);
 	const hiddenHunks = Math.max(0, totalHunks - visibleHunks.size);
-	const hintText = buildCollapsedDiffHintText(
-		{
-			remainingLines: remaining,
-			hiddenHunks,
-			expandHint: keyHint("app.tools.expand", "to expand"),
-		},
-		width,
-		DIFF_WIDTH_OPS,
-	);
+	const hintText = hasExactTotalRowCount
+		? buildCollapsedDiffHintText(
+			{
+				remainingLines: remaining,
+				hiddenHunks,
+				expandHint: keyHint("app.tools.expand", "to expand"),
+			},
+			width,
+			DIFF_WIDTH_OPS,
+		)
+		: buildUnknownDiffRemainderHint(width, hiddenHunks);
 
 	return [
 		...shown.map((row) => clampDiffLineToWidth(row.text, width)),
@@ -2101,6 +2565,7 @@ export function renderEditDiffResult(
 	const highlightLine = createCodeLineHighlighter(language);
 	const wordWrap = config.diffWordWrap;
 	const indicatorMode = resolveDiffIndicatorMode(config);
+	const inlineHighlights = createInlineHighlightLookup(splitRows);
 
 	const cache = createDiffRenderCache();
 
@@ -2118,23 +2583,55 @@ export function renderEditDiffResult(
 			}
 
 			const headerRows = renderHeaderRows(parsed.stats, mode, safeWidth, theme);
-			const inlineHighlights = buildInlineHighlightMap(splitRows);
+			const bodyRenderLimit = resolveDiffBodyRenderLimit(
+				options.expanded,
+				config.diffCollapsedLines,
+				config.expandedPreviewMaxLines,
+			);
+			const renderContext = {
+				width: safeWidth,
+				theme,
+				inlineHighlights,
+				palette,
+				highlightLine,
+				containerBgAnsi,
+				wordWrap,
+				indicatorMode,
+				showHashlineAnchors,
+			};
 			const bodyRows = mode === "split"
 				? renderSplit(
 					splitRows,
-					{ width: safeWidth, theme, inlineHighlights, palette, highlightLine, containerBgAnsi, wordWrap, indicatorMode, showHashlineAnchors },
+					renderContext,
 					lineNumberWidth,
+					bodyRenderLimit,
 				)
 				: mode === "compact"
 					? renderCompact(
 						parsed.entries,
-						{ width: safeWidth, theme, inlineHighlights, palette, highlightLine, containerBgAnsi, wordWrap, indicatorMode, showHashlineAnchors },
+						renderContext,
+						bodyRenderLimit,
 					)
 					: renderUnified(
 						parsed.entries,
-						{ width: safeWidth, theme, inlineHighlights, palette, highlightLine, containerBgAnsi, wordWrap, indicatorMode, showHashlineAnchors },
+						renderContext,
 						lineNumberWidth,
+						bodyRenderLimit,
 					);
+			const estimatedBodyRowCount = mode === "split"
+				? splitRows.length + 2
+				: parsed.entries.length;
+			const totalBodyRowCount = wordWrap
+				&& bodyRenderLimit !== undefined
+				&& bodyRows.length >= bodyRenderLimit
+				? countDiffBodyRows(
+					mode,
+					parsed.entries,
+					splitRows,
+					renderContext,
+					lineNumberWidth,
+				)
+				: estimatedBodyRowCount;
 			const bodyWithLimit = applyLineLimit(
 				bodyRows,
 				safeWidth,
@@ -2143,6 +2640,7 @@ export function renderEditDiffResult(
 				config.expandedPreviewMaxLines,
 				parsed.stats.hunks,
 				theme,
+				totalBodyRowCount,
 			);
 			const frame = renderDiffFrameLine(safeWidth, theme);
 			const renderedLines = mode === "unified"
@@ -2181,17 +2679,36 @@ interface WriteDiffOperation {
 function buildWriteDiffOperations(oldLines: string[], newLines: string[]): WriteDiffOperation[] {
 	const oldLength = oldLines.length;
 	const newLength = newLines.length;
-	const table: number[][] = Array.from({ length: oldLength + 1 }, () => Array<number>(newLength + 1).fill(0));
+
+	if (oldLength === newLength && oldLines.every((line, index) => line === newLines[index])) {
+		return oldLines.map((content) => ({ kind: "context", content }));
+	}
+
+	const oldValues = new Set(oldLines);
+	const hasSharedLine = newLines.some((line) => oldValues.has(line));
+	if (!hasSharedLine) {
+		return [
+			...oldLines.map((content): WriteDiffOperation => ({ kind: "remove", content })),
+			...newLines.map((content): WriteDiffOperation => ({ kind: "add", content })),
+		];
+	}
+
+	const columnCount = newLength + 1;
+	const table = new Uint16Array((oldLength + 1) * columnCount);
+	const tableIndex = (oldIndex: number, newIndex: number): number =>
+		oldIndex * columnCount + newIndex;
 
 	for (let oldIndex = 1; oldIndex <= oldLength; oldIndex++) {
+		const oldLine = oldLines[oldIndex - 1] ?? "";
 		for (let newIndex = 1; newIndex <= newLength; newIndex++) {
-			if ((oldLines[oldIndex - 1] ?? "") === (newLines[newIndex - 1] ?? "")) {
-				table[oldIndex]![newIndex] = (table[oldIndex - 1]?.[newIndex - 1] ?? 0) + 1;
+			const index = tableIndex(oldIndex, newIndex);
+			if (oldLine === (newLines[newIndex - 1] ?? "")) {
+				table[index] = (table[tableIndex(oldIndex - 1, newIndex - 1)] ?? 0) + 1;
 				continue;
 			}
-			const top = table[oldIndex - 1]?.[newIndex] ?? 0;
-			const left = table[oldIndex]?.[newIndex - 1] ?? 0;
-			table[oldIndex]![newIndex] = Math.max(top, left);
+			const top = table[tableIndex(oldIndex - 1, newIndex)] ?? 0;
+			const left = table[tableIndex(oldIndex, newIndex - 1)] ?? 0;
+			table[index] = Math.max(top, left);
 		}
 	}
 
@@ -2210,8 +2727,12 @@ function buildWriteDiffOperations(oldLines: string[], newLines: string[]): Write
 			continue;
 		}
 
-		const top = oldCursor > 0 ? (table[oldCursor - 1]?.[newCursor] ?? 0) : -1;
-		const left = newCursor > 0 ? (table[oldCursor]?.[newCursor - 1] ?? 0) : -1;
+		const top = oldCursor > 0
+			? (table[tableIndex(oldCursor - 1, newCursor)] ?? 0)
+			: -1;
+		const left = newCursor > 0
+			? (table[tableIndex(oldCursor, newCursor - 1)] ?? 0)
+			: -1;
 
 		if (newCursor > 0 && left >= top) {
 			operations.push({ kind: "add", content: newLine ?? "" });
@@ -2299,7 +2820,7 @@ function buildWriteOverwriteEntries(oldLines: string[], newLines: string[]): Par
 interface WriteDiffData {
 	entries: ParsedDiffEntry[];
 	splitRows: SplitDiffRow[];
-	inlineHighlights: WeakMap<DiffLineEntry, DiffSpan[]>;
+	inlineHighlights: InlineHighlightLookup;
 	lineNumberWidth: number;
 	stats: DiffStats;
 	hunkCount: number;
@@ -2333,7 +2854,7 @@ function buildApproximateWriteStats(
 
 function buildWriteDiffData(entries: ParsedDiffEntry[]): WriteDiffData {
 	const splitRows = buildSplitRows(entries);
-	const inlineHighlights = buildInlineHighlightMap(splitRows);
+	const inlineHighlights = createInlineHighlightLookup(splitRows);
 	const lineNumberWidth = getLineNumberWidth(entries);
 	const hunkCount = entries.length > 0 ? 1 : 0;
 	const stats = collectDiffStats(entries, hunkCount, 1);
@@ -2478,6 +2999,11 @@ export function renderWriteDiffResult(
 			}
 
 			const data = getDetailedData();
+			const bodyRenderLimit = resolveDiffBodyRenderLimit(
+				options.expanded,
+				config.diffCollapsedLines,
+				config.expandedPreviewMaxLines,
+			);
 			const renderCtx: DiffRenderContext = {
 				width: safeWidth, theme, inlineHighlights: data.inlineHighlights, palette, highlightLine, containerBgAnsi, wordWrap, indicatorMode, showHashlineAnchors: false,
 			};
@@ -2488,17 +3014,36 @@ export function renderWriteDiffResult(
 						data.splitRows,
 						renderCtx,
 						data.lineNumberWidth,
+						bodyRenderLimit,
 					)
 					: mode === "compact"
 						? renderCompact(
 							data.entries,
 							renderCtx,
+							bodyRenderLimit,
 						)
 						: renderUnified(
 							data.entries,
 							renderCtx,
 							data.lineNumberWidth,
+							bodyRenderLimit,
 						);
+			const estimatedBodyRowCount = data.entries.length === 0
+				? 1
+				: mode === "split"
+					? data.splitRows.length + 2
+					: data.entries.length;
+			const totalBodyRowCount = wordWrap
+				&& bodyRenderLimit !== undefined
+				&& bodyRows.length >= bodyRenderLimit
+				? countDiffBodyRows(
+					mode,
+					data.entries,
+					data.splitRows,
+					renderCtx,
+					data.lineNumberWidth,
+				)
+				: estimatedBodyRowCount;
 
 			const bodyWithLimit = applyLineLimit(
 				bodyRows,
@@ -2508,6 +3053,7 @@ export function renderWriteDiffResult(
 				config.expandedPreviewMaxLines,
 				data.hunkCount,
 				theme,
+				totalBodyRowCount,
 			);
 			const frame = renderDiffFrameLine(safeWidth, theme);
 			const renderedLines = mode === "unified"

@@ -1,6 +1,6 @@
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { resolvePiAgentDir } from "./agent-dir.ts";
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { logToolDisplayDebug } from "./debug-logger.ts";
 import { isMcpToolCandidate } from "./tool-metadata.ts";
@@ -31,38 +31,19 @@ function hasRtkCommand(pi: ExtensionAPI): boolean {
 	}
 }
 
-const rtkPathProbeCache = new Map<string, { fingerprint: string; exists: boolean }>();
-
-function getPathFingerprint(path: string): string {
+function pathExists(path: string): boolean {
 	try {
-		const stats = statSync(path);
-		return `${stats.mtimeMs}:${stats.size}`;
+		statSync(path);
+		return true;
 	} catch {
-		return "missing";
+		return false;
 	}
-}
-
-function cachedPathExists(path: string): boolean {
-	const fingerprint = getPathFingerprint(path);
-	const cached = rtkPathProbeCache.get(path);
-	if (cached && cached.fingerprint === fingerprint) {
-		return cached.exists;
-	}
-
-	let exists = false;
-	try {
-		exists = existsSync(path);
-	} catch (error) {
-		logToolDisplayDebug(`RTK capability path probe failed for ${path}.`, error);
-	}
-	rtkPathProbeCache.set(path, { fingerprint, exists });
-	return exists;
 }
 
 function hasRtkExtensionPath(cwd: string): boolean {
 	const candidates = [join(resolvePiAgentDir(), "extensions", "pi-rtk-optimizer"), join(cwd, ".pi", "extensions", "pi-rtk-optimizer")];
 
-	return candidates.some((candidate) => cachedPathExists(candidate));
+	return candidates.some((candidate) => pathExists(candidate));
 }
 
 export function detectToolDisplayCapabilities(pi: ExtensionAPI, cwd: string): ToolDisplayCapabilities {
