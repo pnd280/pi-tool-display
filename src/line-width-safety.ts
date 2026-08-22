@@ -1,5 +1,5 @@
-import { normalizeDiffRenderWidth } from "./diff-presentation.js";
-import { pluralize } from "./render-utils.js";
+import { normalizeDiffRenderWidth } from "./diff-presentation.ts";
+import { pluralize } from "./render-utils.ts";
 
 export interface WidthMeasurementOps {
 	measure(text: string): number;

@@ -1,16 +1,16 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { ToolDisplayCapabilities } from "./capabilities.js";
-import { getToolDisplayConfigPath } from "./config-store.js";
+import type { ToolDisplayCapabilities } from "./capabilities.ts";
+import { getToolDisplayConfigPath } from "./config-store.ts";
 import {
 	detectToolDisplayPreset,
 	getToolDisplayPresetConfig,
 	parseToolDisplayPreset,
 	TOOL_DISPLAY_PRESETS,
 	type ToolDisplayPreset,
-} from "./presets.js";
-import { shortenPath } from "./render-utils.js";
-import type { InspectorSettingItem } from "./settings-inspector-modal.js";
-import { type ToolDisplayConfig } from "./types.js";
+} from "./presets.ts";
+import { shortenPath } from "./render-utils.ts";
+import type { InspectorSettingItem } from "./settings-inspector-modal.ts";
+import { type ToolDisplayConfig } from "./types.ts";
 
 interface ToolDisplayConfigController {
 	getConfig(): ToolDisplayConfig;
@@ -406,8 +406,8 @@ export async function openSettingsModal(ctx: ExtensionCommandContext, controller
 	const capabilities = controller.getCapabilities();
 
 	const [{ ZellijModal }, { SplitPaneInspectorModal }] = await Promise.all([
-		import("./zellij-modal.js"),
-		import("./settings-inspector-modal.js"),
+		import("./zellij-modal.ts"),
+		import("./settings-inspector-modal.ts"),
 	]);
 
 	await ctx.ui.custom<void>(

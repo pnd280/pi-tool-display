@@ -25,10 +25,10 @@ import {
   keyHint,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
-import { resolvePiAgentDir } from "./agent-dir.js";
-import { renderBashCall } from "./bash-display.js";
-import { logToolDisplayDebug } from "./debug-logger.js";
-import { registerCleanup } from "./disposable.js";
+import { resolvePiAgentDir } from "./agent-dir.ts";
+import { renderBashCall } from "./bash-display.ts";
+import { logToolDisplayDebug } from "./debug-logger.ts";
+import { registerCleanup } from "./disposable.ts";
 import {
   compactOutputLines,
   countNonEmptyLines,
@@ -39,14 +39,14 @@ import {
   sanitizeAnsiForThemedOutput,
   shortenPath,
   splitLines,
-} from "./render-utils.js";
-import { renderEditDiffResult, renderWriteDiffResult } from "./diff-renderer.js";
+} from "./render-utils.ts";
+import { renderEditDiffResult, renderWriteDiffResult } from "./diff-renderer.ts";
 import {
   buildPendingEditPreviewData,
   buildPendingWritePreviewData,
   readWorkspaceUtf8File,
   type PendingDiffPreviewData,
-} from "./pending-diff-preview.js";
+} from "./pending-diff-preview.ts";
 import {
   buildPromptSnippetFromDescription,
   extractPromptMetadata,
@@ -55,19 +55,19 @@ import {
   MCP_PROXY_PROMPT_GUIDELINES,
   MCP_PROXY_PROMPT_SNIPPET,
   toRecord,
-} from "./tool-metadata.js";
-import { BUILT_IN_TOOL_OVERRIDE_NAMES } from "./types.js";
-import { normalizeCustomToolOverrideEntry } from "./config-store.js";
+} from "./tool-metadata.ts";
+import { BUILT_IN_TOOL_OVERRIDE_NAMES } from "./types.ts";
+import { normalizeCustomToolOverrideEntry } from "./config-store.ts";
 import type {
   BuiltInToolOverrideName,
   CustomToolOverrideConfig,
   ToolDisplayConfig,
-} from "./types.js";
+} from "./types.ts";
 import {
   countWriteContentLines,
   getWriteContentSizeBytes,
   shouldRenderWriteCallSummary,
-} from "./write-display-utils.js";
+} from "./write-display-utils.ts";
 
 interface BuiltInTools {
   read: ReturnType<typeof createReadToolDefinition>;

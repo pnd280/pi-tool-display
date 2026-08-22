@@ -1,5 +1,5 @@
 import { Text } from "@earendil-works/pi-tui";
-import { registerCleanup, registerTimer } from "./disposable.js";
+import { registerCleanup, registerTimer } from "./disposable.ts";
 
 const BASH_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 const BASH_SPINNER_INTERVAL_MS = 200;

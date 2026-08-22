@@ -1,10 +1,10 @@
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { resolvePiAgentDir } from "./agent-dir.js";
+import { resolvePiAgentDir } from "./agent-dir.ts";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { logToolDisplayDebug } from "./debug-logger.js";
-import { isMcpToolCandidate } from "./tool-metadata.js";
-import type { ToolDisplayConfig } from "./types.js";
+import { logToolDisplayDebug } from "./debug-logger.ts";
+import { isMcpToolCandidate } from "./tool-metadata.ts";
+import type { ToolDisplayConfig } from "./types.ts";
 
 export interface ToolDisplayCapabilities {
 	hasMcpTooling: boolean;

@@ -1,4 +1,4 @@
-import { ANSI_SGR_PATTERN, sanitizeAnsiForThemedOutput } from "./ansi-utils.js";
+import { ANSI_SGR_PATTERN, sanitizeAnsiForThemedOutput } from "./ansi-utils.ts";
 
 const OSC_PROMPT_CONTROL_SEQUENCE_PATTERN = /\x1b\](?:133|633);[A-Z](?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)/g;
 const USER_MESSAGE_BACKGROUND = "userMessageBg";

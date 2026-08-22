@@ -6,10 +6,10 @@ import {
   patchNativeUserMessagePrototype,
   type PatchableUserMessagePrototype,
   type UserMessageTheme,
-} from "./user-message-box-renderer.js";
-import { unregisterUserMessageRenderPrototypePatch } from "./user-message-box-patch.js";
-import type { ToolDisplayConfig } from "./types.js";
-import { onSessionShutdownCleanup } from "./extension-lifecycle.js";
+} from "./user-message-box-renderer.ts";
+import { unregisterUserMessageRenderPrototypePatch } from "./user-message-box-patch.ts";
+import type { ToolDisplayConfig } from "./types.ts";
+import { onSessionShutdownCleanup } from "./extension-lifecycle.ts";
 
 const registeredNativeUserMessageApis = new WeakSet<ExtensionAPI>();
 

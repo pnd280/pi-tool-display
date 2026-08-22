@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { toRecord } from "./tool-metadata.js";
+import { toRecord } from "./tool-metadata.ts";
 
 const EXTENSION_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_DEBUG_CONFIG_FILE = join(EXTENSION_ROOT, "config.json");

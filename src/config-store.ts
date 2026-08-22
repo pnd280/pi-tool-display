@@ -1,4 +1,4 @@
-import { resolvePiAgentDir } from "./agent-dir.js";
+import { resolvePiAgentDir } from "./agent-dir.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -18,8 +18,8 @@ import {
 	SEARCH_OUTPUT_MODES,
 	type ToolDisplayConfig,
 	type ToolOverrideOwnership,
-} from "./types.js";
-import { toRecord } from "./tool-metadata.js";
+} from "./types.ts";
+import { toRecord } from "./tool-metadata.ts";
 
 const CONFIG_DIR = join(resolvePiAgentDir(), "extensions", "pi-tool-display");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");

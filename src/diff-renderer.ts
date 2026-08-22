@@ -1,20 +1,20 @@
 import { Text, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { getLanguageFromPath, highlightCode, keyHint, type EditToolDetails } from "@earendil-works/pi-coding-agent";
-import { ANSI_SGR_PATTERN, STYLE_RESET_PARAMS, filterSgrSequences, toSgrParams, readSgrColorSequence, isFiniteSgrParam, expandSgrReset } from "./ansi-utils.js";
+import { ANSI_SGR_PATTERN, STYLE_RESET_PARAMS, filterSgrSequences, toSgrParams, readSgrColorSequence, isFiniteSgrParam, expandSgrReset } from "./ansi-utils.ts";
 import {
 	buildCollapsedDiffHintText,
 	clampRenderedLineToWidth,
 	clampRenderedLinesToWidth,
-} from "./line-width-safety.js";
+} from "./line-width-safety.ts";
 import {
 	buildDiffSummaryText,
 	normalizeDiffRenderWidth,
 	resolveDiffPresentationMode,
 	type DiffPresentationMode,
-} from "./diff-presentation.js";
-import { pluralize, sanitizeAnsiForThemedOutput } from "./render-utils.js";
-import { splitWriteContentLines } from "./write-display-utils.js";
-import { DEFAULT_TOOL_DISPLAY_CONFIG, type DiffIndicatorMode, type ToolDisplayConfig } from "./types.js";
+} from "./diff-presentation.ts";
+import { pluralize, sanitizeAnsiForThemedOutput } from "./render-utils.ts";
+import { splitWriteContentLines } from "./write-display-utils.ts";
+import { DEFAULT_TOOL_DISPLAY_CONFIG, type DiffIndicatorMode, type ToolDisplayConfig } from "./types.ts";
 
 interface DiffTheme {
 	fg(color: string, text: string): string;

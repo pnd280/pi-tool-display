@@ -9,15 +9,15 @@ import {
 import {
   patchUserMessageRenderPrototype,
   type PatchableUserMessagePrototype,
-} from "./user-message-box-patch.js";
+} from "./user-message-box-patch.ts";
 import {
   extractUserMessageMarkdownState,
   extractUserMessageOutputPad,
   type UserMessageMarkdownOptions,
   type UserMessageMarkdownState,
-} from "./user-message-box-markdown.js";
+} from "./user-message-box-markdown.ts";
 
-export type { PatchableUserMessagePrototype } from "./user-message-box-patch.js";
+export type { PatchableUserMessagePrototype } from "./user-message-box-patch.ts";
 import {
   addUserMessageVerticalPadding,
   applyUserMessageBackground,
@@ -25,7 +25,7 @@ import {
   normalizeUserMessageContentLines,
   wrapUserMessagePromptZone,
   type UserMessageBackgroundTheme,
-} from "./user-message-box-utils.js";
+} from "./user-message-box-utils.ts";
 
 export interface UserMessageTheme extends UserMessageBackgroundTheme {
   fg(color: string, text: string): string;

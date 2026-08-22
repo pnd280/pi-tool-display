@@ -1,5 +1,5 @@
 import type { MarkdownOptions } from "@earendil-works/pi-tui";
-import { isRecord } from "./tool-metadata.js";
+import { isRecord } from "./tool-metadata.ts";
 
 interface MarkdownLike {
   text?: unknown;

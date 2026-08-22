@@ -6,21 +6,21 @@ import {
   loadToolDisplayConfig,
   normalizeToolDisplayConfig,
   saveToolDisplayConfig,
-} from "./config-store.js";
+} from "./config-store.ts";
 import {
   applyCapabilityConfigGuards,
   detectToolDisplayCapabilities,
   type ToolDisplayCapabilities,
-} from "./capabilities.js";
-import { registerToolDisplayOverrides } from "./tool-overrides.js";
-import { disposeAll, resetDisposed } from "./disposable.js";
-import { onSessionShutdownCleanup } from "./extension-lifecycle.js";
-import { registerThinkingLabeling } from "./thinking-label.js";
-import registerNativeUserMessageBox from "./user-message-box-native.js";
+} from "./capabilities.ts";
+import { registerToolDisplayOverrides } from "./tool-overrides.ts";
+import { disposeAll, resetDisposed } from "./disposable.ts";
+import { onSessionShutdownCleanup } from "./extension-lifecycle.ts";
+import { registerThinkingLabeling } from "./thinking-label.ts";
+import registerNativeUserMessageBox from "./user-message-box-native.ts";
 import {
   BUILT_IN_TOOL_OVERRIDE_NAMES,
   type ToolDisplayConfig,
-} from "./types.js";
+} from "./types.ts";
 
 function ownershipChanged(
   previous: ToolDisplayConfig,
@@ -90,7 +90,7 @@ export default function toolDisplayExtension(pi: ExtensionAPI): void {
   pi.registerCommand("tool-display", {
     description: "Configure tool output rendering (OpenCode-style)",
     handler: async (args, ctx) => {
-      const { runToolDisplayCommandHandler } = await import("./config-modal.js");
+      const { runToolDisplayCommandHandler } = await import("./config-modal.ts");
       await runToolDisplayCommandHandler(args, ctx, { getConfig, setConfig, getCapabilities });
     },
   });

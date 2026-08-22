@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isRecord } from "./tool-metadata.js";
-import { onSessionShutdownCleanup } from "./extension-lifecycle.js";
+import { isRecord } from "./tool-metadata.ts";
+import { onSessionShutdownCleanup } from "./extension-lifecycle.ts";
 
 interface ThemeLike {
   fg(color: string, text: string): string;
